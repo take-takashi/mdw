@@ -62,8 +62,10 @@ MDW_DEFAULT_BILLING=subscription
 
 # コマンド差し替え・追加引数（通常は .mdw/models.local.env に設定）
 # MDW_CLAUDE_CMD="fnox proxy run --sandbox -- claude -p"
+# MDW_AGY_CMD="fnox proxy run --sandbox -- agy --input-format stream-json --output-format stream-json"
 # MDW_IMPLEMENT_CMD=
 # MDW_CLAUDE_ARGS=
+# MDW_AGY_ARGS=
 
 # 実行時制御
 MDW_MAX_REWRITES=3

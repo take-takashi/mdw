@@ -19,7 +19,7 @@ export const SUBSCRIPTION_BLOCKED_API_KEYS = [
 export const DEFAULT_PROVIDER_COMMANDS: Record<ProviderName, readonly string[]> = {
   claude: ["claude", "-p"],
   codex: ["codex", "exec"],
-  agy: ["agy", "-p"],
+  agy: ["agy", "--input-format", "stream-json", "--output-format", "stream-json"],
 };
 
 export const PROVIDER_API_KEYS: Record<ProviderName, readonly string[]> = {
@@ -182,17 +182,97 @@ function truncateText(text: string, maxChars: number): string {
   return `${trimmed.slice(0, maxChars)}\n... (truncated)`;
 }
 
+function hasFormatFlag(
+  args: readonly string[],
+  flag: string,
+  expectedValue: string,
+): boolean {
+  for (let i = 0; i < args.length; i += 1) {
+    const arg = args[i];
+    if (arg === `${flag}=${expectedValue}`) {
+      return true;
+    }
+    if (arg === flag && args[i + 1] === expectedValue) {
+      return true;
+    }
+  }
+  return false;
+}
+
+export function usesAgyStreamJson(args: readonly string[]): boolean {
+  return (
+    hasFormatFlag(args, "--input-format", "stream-json") &&
+    hasFormatFlag(args, "--output-format", "stream-json")
+  );
+}
+
+export function formatAgyStreamInput(prompt: string): string {
+  return `${JSON.stringify({ event: "user", message: { content: prompt } })}\n`;
+}
+
+function findLastAgyResultEvent(
+  rawStdout: string,
+): { status?: unknown; response?: unknown; error?: unknown } | undefined {
+  let lastResult: { status?: unknown; response?: unknown; error?: unknown } | undefined;
+  const lines = rawStdout.split(/\r?\n/);
+  for (const rawLine of lines) {
+    const line = rawLine.trim();
+    if (!line || !line.startsWith("{")) {
+      continue;
+    }
+    try {
+      const parsed = JSON.parse(line) as {
+        event?: unknown;
+        result?: unknown;
+      };
+      if (
+        parsed.event === "result" &&
+        typeof parsed.result === "object" &&
+        parsed.result !== null
+      ) {
+        lastResult = parsed.result as {
+          status?: unknown;
+          response?: unknown;
+          error?: unknown;
+        };
+      }
+    } catch {
+      // Ignore non-JSON diagnostic lines emitted on stdout.
+    }
+  }
+  return lastResult;
+}
+
+export function parseAgyStreamOutput(rawStdout: string): string {
+  const resultEvent = findLastAgyResultEvent(rawStdout);
+  if (!resultEvent) {
+    throw new Error(
+      `agy stream-json 出力から result イベントを取得できませんでした: ${truncateText(rawStdout, 400)}`,
+    );
+  }
+  const status = typeof resultEvent.status === "string" ? resultEvent.status.toUpperCase() : "";
+  const errorText = typeof resultEvent.error === "string" ? resultEvent.error.trim() : "";
+  if (status === "ERROR" || errorText.length > 0) {
+    throw new Error(`agy stream-json がエラーを返しました: ${errorText || status}`);
+  }
+  if (typeof resultEvent.response !== "string") {
+    throw new Error("agy stream-json result イベントの response が文字列ではありません。");
+  }
+  return resultEvent.response;
+}
+
 export async function invokeAgent(input: InvokeAgentInput): Promise<InvokeAgentOutput> {
   const baseEnv = input.env ?? process.env;
   const root = input.root ?? (await resolveMdwRoot(input.cwd, baseEnv));
   const mergedEnv = await loadMdwEnv(root, baseEnv);
   const config = resolveAgentConfig(mergedEnv, input.role, input.subRole);
   const invocation = buildAgentInvocation(config, baseEnv);
+  const streamJson = config.provider === "agy" && usesAgyStreamJson(invocation.args);
 
   const result = await execCommand(invocation.command, invocation.args, {
     cwd: input.cwd,
     env: invocation.env,
-    input: input.prompt,
+    input: streamJson ? formatAgyStreamInput(input.prompt) : input.prompt,
     timeoutMs: input.timeoutSeconds ? input.timeoutSeconds * 1000 : undefined,
   });
 
@@ -202,14 +282,23 @@ export async function invokeAgent(input: InvokeAgentInput): Promise<InvokeAgentO
     );
   }
   if (result.exitCode !== 0) {
-    const detail = truncateText(result.stderr || result.stdout, 1000);
+    let fallbackDetail = result.stdout;
+    if (streamJson) {
+      const event = findLastAgyResultEvent(result.stdout);
+      if (event && typeof event.error === "string" && event.error.trim().length > 0) {
+        fallbackDetail = event.error.trim();
+      }
+    }
+    const detail = truncateText(result.stderr || fallbackDetail, 1000);
     throw new Error(
       `AI CLI がエラー終了しました (role=${input.role}, provider=${config.provider}, exitCode=${result.exitCode}): ${detail}`,
     );
   }
 
+  const stdout = streamJson ? parseAgyStreamOutput(result.stdout) : result.stdout;
+
   return {
-    stdout: result.stdout,
+    stdout,
     stderr: result.stderr,
     config,
     command: invocation.command,

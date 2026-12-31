@@ -1,0 +1,2 @@
+# MDW (mise dev workflows) 既定設定
+# 役割別のプロバイダ・モデル設定は .mdw/models.env（個人上書きは .mdw/models.local.env）で行います。

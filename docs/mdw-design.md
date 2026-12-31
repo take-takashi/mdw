@@ -354,11 +354,12 @@ export interface InvokeAgentInput {
 | --- | --- | --- | --- | --- |
 | `claude` | `claude -p` | `MDW_CLAUDE_CMD` | `--model <model>` | `MDW_CLAUDE_ARGS` |
 | `codex` | `codex exec` | `MDW_CODEX_CMD` | `--model <model>` | `MDW_CODEX_ARGS` |
-| `agy` | `agy -p` | `MDW_AGY_CMD` | `--model <model>` | `MDW_AGY_ARGS` |
+| `agy` | `agy --input-format stream-json --output-format stream-json` | `MDW_AGY_CMD` | `--model <model>` | `MDW_AGY_ARGS` |
 
 - **コマンド解決優先度**: `MDW_<ROLE>_<SUBROLE>_CMD` > `MDW_<ROLE>_CMD` > `MDW_<PROVIDER>_CMD` > プロバイダ既定コマンド
 - **引数組み立て順**: 解決したコマンド文字列（空白・クォートを考慮してトークン分割）の末尾に、`MODEL` 指定時の `--model <model>` と `MDW_<PROVIDER>_ARGS`（および任意で `MDW_<ROLE>_ARGS`）のトークンを追加する。`fnox proxy run --sandbox -- claude -p` のようなラッパー指定時も、末尾に追加された引数がそのまま対象 CLI へ渡る。
 - **`shell: true` 禁止**: 分割済み配列 `[executable, ...args]` を `spawn(executable, args, { shell: false })` で直接起動し、シェル解釈によるコマンドインジェクションを防ぐ。
+- **`agy` の標準入出力プロトコル**: `agy -p` はプロンプトを引数として受け取り stdin を読まないため、巨大な 3 層プロンプトを argv 長制限なしに渡せる `agy --input-format stream-json --output-format stream-json` を既定とする。`invokeAgent` が NDJSON `user` イベント送信と `result.response` 抽出を吸収する。
 
 > 各 CLI の正確な非対話・自動承認フラグはバージョンによって変わるため、MDW 本体に固定のサンドボックス回避フラグを埋め込まず、環境固有フラグが必要な場合は `MDW_<PROVIDER>_ARGS`（空白区切り等）で外から注入できる逃げ道を設ける。インストール版の疎通可否は `mdw:check` で検証する。
 

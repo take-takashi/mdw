@@ -5,9 +5,12 @@ import path from "node:path";
 import { test } from "node:test";
 import {
   buildAgentInvocation,
+  formatAgyStreamInput,
   invokeAgent,
+  parseAgyStreamOutput,
   SUBSCRIPTION_BLOCKED_API_KEYS,
   tokenizeCommand,
+  usesAgyStreamJson,
 } from "../.mise/tasks/mdw/_lib/agent-client.mts";
 import { resolveAgentConfig } from "../.mise/tasks/mdw/_lib/config.mts";
 import { buildEnvWithBins, createFakeAgent, type FakeAgentRecord } from "./helpers.mts";
@@ -67,7 +70,12 @@ test("buildAgentInvocation supports MDW_<PROVIDER>_CMD, MDW_<ROLE>_CMD, MDW_<ROL
   );
   const inv4 = buildAgentInvocation(agyDefault, {});
   assert.equal(inv4.command, "agy");
-  assert.deepEqual(inv4.args, ["-p"]);
+  assert.deepEqual(inv4.args, [
+    "--input-format",
+    "stream-json",
+    "--output-format",
+    "stream-json",
+  ]);
 
   const agyWithModel = resolveAgentConfig(
     { MDW_DEFAULT_PROVIDER: "agy", MDW_DEFAULT_MODEL: "m1" },
@@ -75,7 +83,14 @@ test("buildAgentInvocation supports MDW_<PROVIDER>_CMD, MDW_<ROLE>_CMD, MDW_<ROL
   );
   const inv5 = buildAgentInvocation(agyWithModel, {});
   assert.equal(inv5.command, "agy");
-  assert.deepEqual(inv5.args, ["-p", "--model", "m1"]);
+  assert.deepEqual(inv5.args, [
+    "--input-format",
+    "stream-json",
+    "--output-format",
+    "stream-json",
+    "--model",
+    "m1",
+  ]);
 });
 
 test("invokeAgent strips API keys under BILLING=subscription and passes shell metacharacters literally without shell:true", async () => {
@@ -182,3 +197,98 @@ test("BILLING=api fails before spawning when API key is missing and succeeds whe
     await rm(tempDir, { recursive: true, force: true });
   }
 });
+
+test("agy stream-json helpers detect flags, frame NDJSON input, parse result events, and reject errors", () => {
+  assert.equal(
+    usesAgyStreamJson(["--input-format", "stream-json", "--output-format", "stream-json"]),
+    true,
+  );
+  assert.equal(
+    usesAgyStreamJson(["--input-format=stream-json", "--output-format=stream-json"]),
+    true,
+  );
+  assert.equal(usesAgyStreamJson(["--output-format", "stream-json"]), false);
+
+  const framed = formatAgyStreamInput("hello\nworld");
+  assert.equal(framed.endsWith("\n"), true);
+  assert.deepEqual(JSON.parse(framed), {
+    event: "user",
+    message: { content: "hello\nworld" },
+  });
+
+  const ndjson = [
+    JSON.stringify({ event: "init", conversation_id: "c1" }),
+    "non-json noise line",
+    JSON.stringify({ event: "step_update", text: "working..." }),
+    JSON.stringify({
+      event: "result",
+      result: { status: "SUCCESS", response: "final answer\n", error: "" },
+    }),
+  ].join("\n");
+  assert.equal(parseAgyStreamOutput(ndjson), "final answer\n");
+
+  const errNdjson = JSON.stringify({
+    event: "result",
+    result: { status: "ERROR", response: "", error: "authentication failed" },
+  });
+  assert.throws(() => parseAgyStreamOutput(errNdjson), /authentication failed/);
+  assert.throws(() => parseAgyStreamOutput('{"event":"init"}'), /result イベント/);
+});
+
+test("invokeAgent sends NDJSON user message and extracts result.response for agy stream-json", async () => {
+  const tempDir = await mkdtemp(path.join(os.tmpdir(), "mdw-agy-stream-"));
+  const binDir = path.join(tempDir, "bin");
+  await mkdir(binDir, { recursive: true });
+  const recordFile = path.join(tempDir, "records.json");
+
+  try {
+    const streamStdout = [
+      JSON.stringify({ event: "init" }),
+      JSON.stringify({
+        event: "result",
+        result: { status: "SUCCESS", response: "## 変更方針と判断理由\n- OK\n", error: "" },
+      }),
+    ].join("\n") + "\n";
+
+    await createFakeAgent(binDir, "agy", {
+      recordFile,
+      stdout: streamStdout,
+    });
+
+    const env = buildEnvWithBins(binDir, {
+      MDW_DEFAULT_PROVIDER: "agy",
+      MDW_DEFAULT_BILLING: "subscription",
+      MDW_AGY_ARGS: "--mode auto --print-timeout 10m --disable-slash-commands",
+    });
+
+    const result = await invokeAgent({
+      role: "implement",
+      prompt: "test prompt\nline 2",
+      cwd: tempDir,
+      root: tempDir,
+      env,
+    });
+
+    assert.equal(result.stdout, "## 変更方針と判断理由\n- OK\n");
+    const records = JSON.parse(await readFile(recordFile, "utf8")) as FakeAgentRecord[];
+    assert.equal(records.length, 1);
+    assert.deepEqual(records[0].argv, [
+      "--input-format",
+      "stream-json",
+      "--output-format",
+      "stream-json",
+      "--mode",
+      "auto",
+      "--print-timeout",
+      "10m",
+      "--disable-slash-commands",
+    ]);
+    assert.deepEqual(JSON.parse(records[0].stdin), {
+      event: "user",
+      message: { content: "test prompt\nline 2" },
+    });
+  } finally {
+    await rm(tempDir, { recursive: true, force: true });
+  }
+});
+
