@@ -1,0 +1,286 @@
+#!/usr/bin/env node
+//MISE description="マージ済みかつクリーンな作業用 worktree を安全に削除する"
+
+import { realpathSync } from "node:fs";
+import { rm, stat } from "node:fs/promises";
+import path from "node:path";
+import { parseArgs } from "node:util";
+import {
+  isMainModule,
+  logInfo,
+  parseIssueNumber,
+  runCli,
+  type TaskResult,
+} from "./_lib/cli.mts";
+import { getCleanupIgnoredPaths, loadMdwEnv } from "./_lib/config.mts";
+import { execCommandChecked, runGh, runGit } from "./_lib/git.mts";
+import { getWorktreeRootDir, resolveMdwRoot } from "./_lib/root.mts";
+import { loadRunState } from "./_lib/run-store.mts";
+
+const TASK_NAME = "mdw:cleanup";
+
+export interface CleanupOptions {
+  issue?: number;
+  worktreePath?: string;
+  force?: boolean;
+  cwd?: string;
+  env?: NodeJS.ProcessEnv;
+}
+
+export interface CleanupData {
+  issue?: number;
+  worktreePath: string;
+  branch?: string;
+  alreadyCleaned: boolean;
+  prMerged: boolean;
+}
+
+function normalizePath(targetPath: string): string {
+  try {
+    return realpathSync(targetPath);
+  } catch {
+    return path.resolve(targetPath);
+  }
+}
+
+async function pathExists(targetPath: string): Promise<boolean> {
+  try {
+    await stat(targetPath);
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+async function listRegisteredWorktrees(
+  root: string,
+  env: NodeJS.ProcessEnv,
+): Promise<Array<{ path: string; branch?: string }>> {
+  const result = await execCommandChecked("git", ["worktree", "list", "--porcelain"], {
+    cwd: root,
+    env,
+  });
+  const entries: Array<{ path: string; branch?: string }> = [];
+  let current: { path: string; branch?: string } | undefined;
+
+  for (const line of result.stdout.split(/\r?\n/)) {
+    if (line.startsWith("worktree ")) {
+      if (current) {
+        entries.push(current);
+      }
+      current = { path: line.slice("worktree ".length).trim() };
+    } else if (line.startsWith("branch ") && current) {
+      current.branch = line.slice("branch ".length).trim().replace(/^refs\/heads\//, "");
+    } else if (line.trim() === "" && current) {
+      entries.push(current);
+      current = undefined;
+    }
+  }
+  if (current) {
+    entries.push(current);
+  }
+  return entries;
+}
+
+function isAllowedIgnoredUntracked(statusLine: string, ignoredPatterns: string[]): boolean {
+  if (!statusLine.startsWith("?? ")) {
+    return false;
+  }
+  const relPath = statusLine
+    .slice(3)
+    .trim()
+    .replace(/^"|"$/g, "")
+    .replace(/\/+$/, "");
+  return ignoredPatterns.some((pattern) => relPath === pattern || relPath.startsWith(`${pattern}/`));
+}
+
+async function isBranchAncestorOf(
+  root: string,
+  branch: string,
+  baseRef: string,
+  env: NodeJS.ProcessEnv,
+): Promise<boolean> {
+  const candidates = baseRef.startsWith("origin/") ? [baseRef] : [baseRef, `origin/${baseRef}`];
+  for (const candidate of candidates) {
+    const check = await runGit(["merge-base", "--is-ancestor", branch, candidate], {
+      cwd: root,
+      env,
+    });
+    if (check.exitCode === 0) {
+      return true;
+    }
+  }
+  return false;
+}
+
+async function isPrMerged(
+  root: string,
+  prNumber: number,
+  env: NodeJS.ProcessEnv,
+): Promise<boolean> {
+  const result = await runGh(["pr", "view", String(prNumber), "--json", "state"], {
+    cwd: root,
+    env,
+  });
+  if (result.exitCode !== 0) {
+    return false;
+  }
+  try {
+    const parsed = JSON.parse(result.stdout) as { state?: string };
+    return parsed.state?.toUpperCase() === "MERGED";
+  } catch {
+    return false;
+  }
+}
+
+export async function run(options: CleanupOptions): Promise<TaskResult<CleanupData>> {
+  if (options.issue === undefined && !options.worktreePath) {
+    throw new Error("--issue <number> または <worktreePath> を指定してください。");
+  }
+
+  const cwd = options.cwd ?? process.cwd();
+  const env = options.env ?? process.env;
+  const force = options.force ?? false;
+  const root = await resolveMdwRoot(cwd, env);
+  const state = options.issue !== undefined ? await loadRunState(root, options.issue) : undefined;
+
+  const targetPath = options.worktreePath
+    ? path.resolve(cwd, options.worktreePath)
+    : state?.worktreePath ?? path.join(getWorktreeRootDir(root), `issue-${options.issue}`);
+
+  const targetNormalized = normalizePath(targetPath);
+  const rootNormalized = normalizePath(root);
+  if (targetNormalized === rootNormalized) {
+    throw new Error(`親リポジトリ自身は削除できません: ${targetPath}`);
+  }
+
+  const registered = await listRegisteredWorktrees(root, env);
+  const entry = registered.find((item) => normalizePath(item.path) === targetNormalized);
+  const exists = await pathExists(targetPath);
+
+  if (!entry && !exists) {
+    await runGit(["worktree", "prune"], { cwd: root, env });
+    logInfo(TASK_NAME, `worktree は既に削除済みです: ${targetPath}`);
+    return {
+      task: TASK_NAME,
+      status: "done",
+      data: {
+        ...(options.issue !== undefined ? { issue: options.issue } : {}),
+        worktreePath: targetPath,
+        ...(state?.branch ? { branch: state.branch } : {}),
+        alreadyCleaned: true,
+        prMerged: false,
+      },
+    };
+  }
+
+  const branchName = entry?.branch ?? state?.branch;
+  const baseRef = state?.base ?? "main";
+  const mergedEnv = await loadMdwEnv(root, env);
+  const ignoredPatterns = getCleanupIgnoredPaths(mergedEnv);
+  let prMerged = false;
+
+  if (!force) {
+    if (exists) {
+      const statusResult = await execCommandChecked("git", ["status", "--porcelain"], {
+        cwd: targetPath,
+        env,
+      });
+      const dirtyLines = statusResult.stdout
+        .split(/\r?\n/)
+        .map((line) => line.trimEnd())
+        .filter((line) => line.length > 0)
+        .filter((line) => !isAllowedIgnoredUntracked(line, ignoredPatterns));
+
+      if (dirtyLines.length > 0) {
+        return {
+          task: TASK_NAME,
+          status: "wait",
+          reason: `未コミットの変更が残っているため worktree を削除しません: ${dirtyLines.slice(0, 5).join(", ")}`,
+          data: {
+            ...(options.issue !== undefined ? { issue: options.issue } : {}),
+            worktreePath: targetPath,
+            ...(branchName ? { branch: branchName } : {}),
+            alreadyCleaned: false,
+            prMerged: false,
+          },
+        };
+      }
+    }
+
+    if (branchName && branchName !== baseRef) {
+      const mergedByGit = await isBranchAncestorOf(root, branchName, baseRef, env);
+      if (!mergedByGit && state?.prNumber !== undefined) {
+        prMerged = await isPrMerged(root, state.prNumber, env);
+      }
+      if (!mergedByGit && !prMerged) {
+        return {
+          task: TASK_NAME,
+          status: "wait",
+          reason: `ブランチ ${branchName} が ${baseRef} に未マージのため worktree を削除しません。`,
+          data: {
+            ...(options.issue !== undefined ? { issue: options.issue } : {}),
+            worktreePath: targetPath,
+            branch: branchName,
+            alreadyCleaned: false,
+            prMerged: false,
+          },
+        };
+      }
+    }
+  }
+
+  if (exists && ignoredPatterns.length > 0) {
+    for (const pattern of ignoredPatterns) {
+      const candidate = path.resolve(targetPath, pattern);
+      if (candidate.startsWith(`${targetNormalized}${path.sep}`)) {
+        await rm(candidate, { recursive: true, force: true });
+      }
+    }
+  }
+
+  const removeArgs = ["worktree", "remove", ...(force ? ["--force"] : []), targetPath];
+  const removeResult = await runGit(removeArgs, { cwd: root, env });
+  if (removeResult.exitCode !== 0 && !(!entry && exists)) {
+    throw new Error(
+      `worktree の削除に失敗しました (${targetPath}): ${removeResult.stderr.trim() || removeResult.stdout.trim()}`,
+    );
+  }
+  await runGit(["worktree", "prune"], { cwd: root, env });
+  logInfo(TASK_NAME, `worktree を削除: ${targetPath}`);
+
+  if (branchName && branchName !== baseRef && branchName !== baseRef.replace(/^origin\//, "")) {
+    const deleteFlag = prMerged ? "-D" : "-d";
+    await runGit(["branch", deleteFlag, branchName], { cwd: root, env });
+  }
+
+  return {
+    task: TASK_NAME,
+    status: "done",
+    data: {
+      ...(options.issue !== undefined ? { issue: options.issue } : {}),
+      worktreePath: targetPath,
+      ...(branchName ? { branch: branchName } : {}),
+      alreadyCleaned: false,
+      prMerged,
+    },
+  };
+}
+
+if (isMainModule(import.meta)) {
+  await runCli(TASK_NAME, async () => {
+    const { values, positionals } = parseArgs({
+      options: {
+        issue: { type: "string" },
+        force: { type: "boolean", default: false },
+      },
+      allowPositionals: true,
+      strict: true,
+    });
+    return run({
+      issue: values.issue !== undefined ? parseIssueNumber(values.issue) : undefined,
+      worktreePath: positionals[0],
+      force: values.force,
+    });
+  });
+}

@@ -1,0 +1,36 @@
+# MDW Tasks (`.mise/tasks/mdw/`)
+
+MDW（mise dev workflows）の公開タスク群です。1 動作＝1 タスク（関数）として独立して実行でき、`_lib/` と `prompts/` には実行権限を付けていないため `mise tasks ls` には公開タスクのみが表示されます。
+
+## Phase 1 公開タスク一覧
+
+| タスク | 用途 | 主な引数 |
+| --- | --- | --- |
+| `mdw:init` | 初期設定ファイル（`.mise/conf.d/mdw.toml`, `.mdw/.gitignore`, `.mdw/models.env`）配置と環境診断 | `--dry-run`, `--force` |
+| `mdw:check` | Node / git / gh / 設定値 / AI CLI 解決・課金ガードの診断 | `--role <role>` |
+| `mdw:label` | Issue の `mdw:*` ラベル遷移（非 `mdw:` ラベルは保持） | `--issue <N>` と `--set <label>` / `--wait` / `--clear-wait` |
+| `mdw:worktree` | `.worktree/issue-<N>` の作成・再利用・セットアップ実行 | `--issue <N>`, `--branch <name>`, `--base <ref>` |
+| `mdw:implement` | 3 層プロンプトで AI CLI を呼び出し、実装と `worklog.md` 保存 | `--issue <N>` |
+| `mdw:cleanup` | マージ済み・クリーン確認後に worktree を削除 | `--issue <N>` または `<worktreePath>`, `--force` |
+| `mdw:flow:auto` | 標準自走ワークフロー（Phase 1: `worktree` → `implement`） | `--issue <N>`, `--from <step>` |
+
+## よく使うコマンド例
+
+```sh
+mise tasks ls
+mise run mdw:init --dry-run
+mise run mdw:check
+mise run mdw:flow:auto --issue 42
+mise run mdw:cleanup --issue 42
+```
+
+## 設定ファイル
+
+- `.mdw/models.env`: 共有既定の役割別プロバイダ・モデル・課金方式（秘密情報は書かない）
+- `.mdw/models.local.env`: 個人上書き（Git 管理外）。`MDW_<PROVIDER>_CMD="fnox proxy run --sandbox -- <cli>"` 等のコマンド差し替えもここに設定します
+
+## I/O 契約と終了コード
+
+- 進捗・診断ログは `stderr`、機械可読な JSON（`TaskResult`）は `stdout` に出力します
+- 終了コード: `0`（`done`）/ `10`（`ng`）/ `20`（`wait`）/ `1`（実行エラー）
+- 実行時成果物は親リポジトリ側の `.mdw/runs/<issue>/` に保存され、`.mdw/runs/.gitignore` と `.worktree/.gitignore`（各 `*`）によりルート `.gitignore` を変更せずに無視されます
