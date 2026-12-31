@@ -7,7 +7,7 @@ MDW（mise dev workflows）の公開タスク群です。1 動作＝1 タスク�
 | タスク | 用途 | 主な引数 |
 | --- | --- | --- |
 | `mdw:init` | 初期設定ファイル（`.mise/conf.d/mdw.toml`, `.mdw/.gitignore`, `.mdw/models.env`）配置と環境診断 | `--dry-run`, `--force` |
-| `mdw:check` | Node / git / gh / 設定値 / AI CLI 解決・課金ガードの診断 | `--role <role>` |
+| `mdw:check` | Node / git / gh / 設定値 / AI CLI 解決・課金ガード・`agy`（subscription 時）認証状態の診断 | `--role <role>` |
 | `mdw:intent` | `docs/intent.md` 作成・更新手順のプロンプト出力 | `--json` |
 | `mdw:interview` | 壁打ちプロンプト出力または対話 AI CLI 起動 | `--prompt`, `--topic <text>`, `--provider <name>`, `--json` |
 | `mdw:issue:new` | Issue テンプレート出力または `mdw:issue:done` 付き起票 | `--prompt`, `--title <text>`, `--body` / `--body-file`, `--label`, `--dry-run`, `--json` |

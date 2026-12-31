@@ -2,7 +2,11 @@
 //MISE description="AI CLI・gh・git・MDW 設定値の疎通と整合性を診断する"
 
 import { parseArgs } from "node:util";
-import { buildAgentInvocation } from "./_lib/agent-client.mts";
+import {
+  buildAgentInvocation,
+  tokenizeCommand,
+  type AgentInvocation,
+} from "./_lib/agent-client.mts";
 import { isMainModule, logInfo, runCli, type TaskResult } from "./_lib/cli.mts";
 import {
   getDiffMaxBytes,
@@ -11,11 +15,13 @@ import {
   loadMdwEnv,
   resolveAgentConfig,
   type AgentRole,
+  type ResolvedAgentConfig,
 } from "./_lib/config.mts";
-import { commandExists, runGh } from "./_lib/git.mts";
+import { commandExists, execCommand, runGh } from "./_lib/git.mts";
 import { resolveMdwRoot } from "./_lib/root.mts";
 
 const TASK_NAME = "mdw:check";
+const AGY_AUTH_TIMEOUT_MS = 15000;
 const ALL_ROLES: readonly AgentRole[] = [
   "implement",
   "docs",
@@ -46,6 +52,21 @@ function isSupportedNodeVersion(version: string): boolean {
   const major = Number.parseInt(majorRaw ?? "0", 10);
   const minor = Number.parseInt(minorRaw ?? "0", 10);
   return (major === 22 && minor >= 18) || (major === 24 && minor >= 2) || major > 24;
+}
+
+export function resolveAgyBinary(
+  config: ResolvedAgentConfig,
+  invocation: AgentInvocation,
+): string {
+  if (!config.cmd) {
+    return invocation.command;
+  }
+  const tokens = tokenizeCommand(config.cmd);
+  const separatorIndex = tokens.indexOf("--");
+  if (separatorIndex >= 0 && separatorIndex + 1 < tokens.length && tokens[separatorIndex + 1]) {
+    return tokens[separatorIndex + 1];
+  }
+  return invocation.command;
 }
 
 export async function run(options: CheckOptions = {}): Promise<TaskResult<CheckData>> {
@@ -129,6 +150,7 @@ export async function run(options: CheckOptions = {}): Promise<TaskResult<CheckD
     });
   }
 
+  const agyAuthTargets = new Map<string, NodeJS.ProcessEnv>();
   const rolesToCheck = options.role ? [options.role] : ALL_ROLES;
   for (const role of rolesToCheck) {
     try {
@@ -142,9 +164,50 @@ export async function run(options: CheckOptions = {}): Promise<TaskResult<CheckD
           ? `provider=${config.provider}, billing=${config.billing}, cmd=${invocation.command}`
           : `実行ファイルが見つかりません: ${invocation.command} (provider=${config.provider}, billing=${config.billing})`,
       });
+      if (config.provider === "agy" && config.billing === "subscription" && exists) {
+        const agyBin = resolveAgyBinary(config, invocation);
+        if (!agyAuthTargets.has(agyBin)) {
+          agyAuthTargets.set(agyBin, invocation.env);
+        }
+      }
     } catch (error) {
       checks.push({
         name: `agent:${role}`,
+        ok: false,
+        detail: error instanceof Error ? error.message : String(error),
+      });
+    }
+  }
+
+  const hasMultipleAgyBins = agyAuthTargets.size > 1;
+  for (const [agyBin, agyEnv] of agyAuthTargets) {
+    const checkName = hasMultipleAgyBins ? `agy_auth:${agyBin}` : "agy_auth";
+    const agyExists = await commandExists(agyBin, agyEnv);
+    if (!agyExists) {
+      checks.push({
+        name: checkName,
+        ok: false,
+        detail: `実行ファイルが見つかりません: ${agyBin}`,
+      });
+      continue;
+    }
+    try {
+      const authResult = await execCommand(agyBin, ["login", "--status"], {
+        cwd: targetRoot,
+        env: agyEnv,
+        timeoutMs: AGY_AUTH_TIMEOUT_MS,
+      });
+      const authOk = !authResult.timedOut && authResult.exitCode === 0;
+      checks.push({
+        name: checkName,
+        ok: authOk,
+        detail: authOk
+          ? authResult.stdout.trim() || "認証済み"
+          : authResult.stderr.trim() || authResult.stdout.trim() || "未認証",
+      });
+    } catch (error) {
+      checks.push({
+        name: checkName,
         ok: false,
         detail: error instanceof Error ? error.message : String(error),
       });
