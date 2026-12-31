@@ -257,3 +257,160 @@ export async function ensureLabelExists(
     `ラベル作成に失敗しました (${name}): ${result.stderr.trim() || result.stdout.trim() || `exitCode=${result.exitCode}`}`,
   );
 }
+
+export type MergeMethod = "merge" | "squash" | "rebase";
+
+export interface PrInfo {
+  number: number;
+  url: string;
+  state: string;
+  headRefName?: string;
+  baseRefName?: string;
+}
+
+export interface CreateIssueInput {
+  title: string;
+  body: string;
+  labels?: readonly string[];
+}
+
+export interface CreatePrInput {
+  title: string;
+  body: string;
+  base: string;
+  head: string;
+  draft?: boolean;
+}
+
+function parseTrailingNumberFromUrl(url: string, kind: "issues" | "pull"): number | undefined {
+  const regex = new RegExp(`/${kind}/([1-9]\\d*)\\b`);
+  const match = url.match(regex);
+  if (!match) {
+    return undefined;
+  }
+  const parsed = Number.parseInt(match[1], 10);
+  return Number.isSafeInteger(parsed) && parsed > 0 ? parsed : undefined;
+}
+
+export async function createIssue(
+  input: CreateIssueInput,
+  options: ExecOptions = {},
+): Promise<{ number: number; url: string }> {
+  const labels = [...new Set((input.labels ?? []).map((label) => label.trim()).filter(Boolean))];
+  for (const label of labels) {
+    if (label.startsWith("mdw:")) {
+      await ensureLabelExists(label, options);
+    }
+  }
+
+  const args = ["issue", "create", "--title", input.title, "--body-file", "-"];
+  for (const label of labels) {
+    args.push("--label", label);
+  }
+  const result = await execCommandChecked("gh", args, { ...options, input: input.body });
+  const url = result.stdout
+    .split(/\r?\n/)
+    .map((line) => line.trim())
+    .find((line) => /^https?:\/\//.test(line));
+  if (!url) {
+    throw new Error(`gh issue create の出力から URL を取得できませんでした: ${result.stdout.trim()}`);
+  }
+  const number = parseTrailingNumberFromUrl(url, "issues");
+  if (!number) {
+    throw new Error(`Issue URL から番号を解析できませんでした: ${url}`);
+  }
+  return { number, url };
+}
+
+export async function findPrByBranch(
+  branch: string,
+  options: ExecOptions = {},
+): Promise<PrInfo | undefined> {
+  const result = await execCommandChecked(
+    "gh",
+    [
+      "pr",
+      "list",
+      "--head",
+      branch,
+      "--state",
+      "open",
+      "--json",
+      "number,url,state,headRefName,baseRefName",
+    ],
+    options,
+  );
+  const parsed = JSON.parse(result.stdout) as PrInfo[];
+  return parsed[0];
+}
+
+export async function getPr(
+  prNumber: number,
+  options: ExecOptions = {},
+): Promise<PrInfo> {
+  const result = await execCommandChecked(
+    "gh",
+    ["pr", "view", String(prNumber), "--json", "number,url,state,headRefName,baseRefName"],
+    options,
+  );
+  return JSON.parse(result.stdout) as PrInfo;
+}
+
+export async function createPr(
+  input: CreatePrInput,
+  options: ExecOptions = {},
+): Promise<{ number: number; url: string }> {
+  const args = [
+    "pr",
+    "create",
+    "--title",
+    input.title,
+    "--base",
+    input.base,
+    "--head",
+    input.head,
+    ...(input.draft ? ["--draft"] : []),
+    "--body-file",
+    "-",
+  ];
+  const result = await execCommandChecked("gh", args, { ...options, input: input.body });
+  const url = result.stdout
+    .split(/\r?\n/)
+    .map((line) => line.trim())
+    .find((line) => /^https?:\/\//.test(line));
+  if (!url) {
+    throw new Error(`gh pr create の出力から URL を取得できませんでした: ${result.stdout.trim()}`);
+  }
+  const number = parseTrailingNumberFromUrl(url, "pull");
+  if (!number) {
+    throw new Error(`PR URL から番号を解析できませんでした: ${url}`);
+  }
+  return { number, url };
+}
+
+export async function editPr(
+  prNumber: number,
+  input: { title?: string; body?: string },
+  options: ExecOptions = {},
+): Promise<void> {
+  const args = ["pr", "edit", String(prNumber)];
+  if (input.title !== undefined) {
+    args.push("--title", input.title);
+  }
+  const execOpts: ExecOptions = { ...options };
+  if (input.body !== undefined) {
+    args.push("--body-file", "-");
+    execOpts.input = input.body;
+  }
+  await execCommandChecked("gh", args, execOpts);
+}
+
+export async function mergePr(
+  prNumber: number,
+  method: MergeMethod,
+  options: ExecOptions = {},
+): Promise<CommandResult> {
+  // Do NOT pass --delete-branch so linked worktree checkout stays intact until mdw:cleanup runs.
+  return runGh(["pr", "merge", String(prNumber), `--${method}`], options);
+}
+

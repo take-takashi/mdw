@@ -21,11 +21,25 @@ export interface FakeIssueState {
   comments: string[];
 }
 
+export interface FakePrState {
+  number?: number;
+  url?: string;
+  state: string;
+  title?: string;
+  body?: string;
+  headRefName?: string;
+  baseRefName?: string;
+  mergeMethod?: string;
+}
+
 export interface FakeGhState {
   authOk?: boolean;
   labels?: string[];
   issues: Record<string, FakeIssueState>;
-  prs?: Record<string, { state: string }>;
+  prs?: Record<string, FakePrState>;
+  nextIssueNumber?: number;
+  nextPrNumber?: number;
+  failMergeReason?: string;
 }
 
 export interface FakeAgentRecord {
@@ -107,6 +121,15 @@ function readStdin() {
   }
 }
 
+function nextNumber(existingKeys, explicit) {
+  if (typeof explicit === "number" && explicit > 0) return explicit;
+  const max = existingKeys.reduce((acc, key) => {
+    const n = Number.parseInt(key, 10);
+    return Number.isFinite(n) && n > acc ? n : acc;
+  }, 0);
+  return max + 1;
+}
+
 if (args[0] === "auth" && args[1] === "status") {
   if (state.authOk === false) {
     process.stderr.write("not logged in\\n");
@@ -121,6 +144,39 @@ if (args[0] === "label" && args[1] === "create") {
   state.labels = state.labels || [];
   if (!state.labels.includes(name)) state.labels.push(name);
   save();
+  process.exit(0);
+}
+
+if (args[0] === "issue" && args[1] === "create") {
+  state.issues = state.issues || {};
+  const num = nextNumber(Object.keys(state.issues), state.nextIssueNumber);
+  state.nextIssueNumber = num + 1;
+  let title = "";
+  let body = "";
+  const labels = [];
+  for (let i = 2; i < args.length; i += 1) {
+    if (args[i] === "--title") {
+      title = args[i + 1] || "";
+      i += 1;
+    } else if (args[i] === "--body") {
+      body = args[i + 1] || "";
+      i += 1;
+    } else if (args[i] === "--body-file") {
+      const target = args[i + 1];
+      body = target === "-" ? readStdin() : readFileSync(target, "utf8");
+      i += 1;
+    } else if (args[i] === "--label") {
+      const val = args[i + 1] || "";
+      for (const l of val.split(",").filter(Boolean)) {
+        if (!labels.includes(l)) labels.push(l);
+      }
+      i += 1;
+    }
+  }
+  const url = \`https://example.test/issues/\${num}\`;
+  state.issues[String(num)] = { number: num, title, body, url, state: "OPEN", labels, comments: [] };
+  save();
+  process.stdout.write(\`\${url}\\n\`);
   process.exit(0);
 }
 
@@ -184,6 +240,96 @@ if (args[0] === "issue" && args[1] === "comment") {
   process.exit(0);
 }
 
+if (args[0] === "pr" && args[1] === "list") {
+  state.prs = state.prs || {};
+  let headFilter = null;
+  let stateFilter = "open";
+  for (let i = 2; i < args.length; i += 1) {
+    if (args[i] === "--head") {
+      headFilter = args[i + 1];
+      i += 1;
+    } else if (args[i] === "--state") {
+      stateFilter = (args[i + 1] || "open").toLowerCase();
+      i += 1;
+    }
+  }
+  const matches = Object.entries(state.prs)
+    .map(([key, pr]) => ({
+      number: pr.number ?? Number.parseInt(key, 10),
+      url: pr.url ?? \`https://example.test/pull/\${key}\`,
+      state: pr.state,
+      headRefName: pr.headRefName,
+      baseRefName: pr.baseRefName,
+    }))
+    .filter((pr) => {
+      if (headFilter && pr.headRefName !== headFilter) return false;
+      if (stateFilter !== "all" && pr.state.toLowerCase() !== stateFilter) return false;
+      return true;
+    });
+  process.stdout.write(JSON.stringify(matches));
+  process.exit(0);
+}
+
+if (args[0] === "pr" && args[1] === "create") {
+  state.prs = state.prs || {};
+  const num = nextNumber(Object.keys(state.prs), state.nextPrNumber);
+  state.nextPrNumber = num + 1;
+  let title = "";
+  let body = "";
+  let baseRefName = "main";
+  let headRefName = "";
+  for (let i = 2; i < args.length; i += 1) {
+    if (args[i] === "--title") {
+      title = args[i + 1] || "";
+      i += 1;
+    } else if (args[i] === "--base") {
+      baseRefName = args[i + 1] || "main";
+      i += 1;
+    } else if (args[i] === "--head") {
+      headRefName = args[i + 1] || "";
+      i += 1;
+    } else if (args[i] === "--body-file") {
+      const target = args[i + 1];
+      body = target === "-" ? readStdin() : readFileSync(target, "utf8");
+      i += 1;
+    }
+  }
+  const url = \`https://example.test/pull/\${num}\`;
+  state.prs[String(num)] = {
+    number: num,
+    url,
+    state: "OPEN",
+    title,
+    body,
+    baseRefName,
+    headRefName,
+  };
+  save();
+  process.stdout.write(\`\${url}\\n\`);
+  process.exit(0);
+}
+
+if (args[0] === "pr" && args[1] === "edit") {
+  const num = args[2];
+  const pr = state.prs?.[num];
+  if (!pr) {
+    process.stderr.write(\`pr #\${num} not found\\n\`);
+    process.exit(1);
+  }
+  for (let i = 3; i < args.length; i += 1) {
+    if (args[i] === "--title") {
+      pr.title = args[i + 1] || "";
+      i += 1;
+    } else if (args[i] === "--body-file") {
+      const target = args[i + 1];
+      pr.body = target === "-" ? readStdin() : readFileSync(target, "utf8");
+      i += 1;
+    }
+  }
+  save();
+  process.exit(0);
+}
+
 if (args[0] === "pr" && args[1] === "view") {
   const num = args[2];
   const pr = state.prs?.[num];
@@ -191,7 +337,36 @@ if (args[0] === "pr" && args[1] === "view") {
     process.stderr.write(\`pr #\${num} not found\\n\`);
     process.exit(1);
   }
-  process.stdout.write(JSON.stringify(pr));
+  process.stdout.write(JSON.stringify({
+    number: pr.number ?? Number.parseInt(num, 10),
+    url: pr.url ?? \`https://example.test/pull/\${num}\`,
+    state: pr.state,
+    headRefName: pr.headRefName,
+    baseRefName: pr.baseRefName,
+  }));
+  process.exit(0);
+}
+
+if (args[0] === "pr" && args[1] === "merge") {
+  const num = args[2];
+  const pr = state.prs?.[num];
+  if (!pr) {
+    process.stderr.write(\`pr #\${num} not found\\n\`);
+    process.exit(1);
+  }
+  if (state.failMergeReason) {
+    process.stderr.write(\`\${state.failMergeReason}\\n\`);
+    process.exit(1);
+  }
+  const method = args.includes("--squash")
+    ? "squash"
+    : args.includes("--rebase")
+      ? "rebase"
+      : "merge";
+  pr.state = "MERGED";
+  pr.mergeMethod = method;
+  save();
+  process.stdout.write(\`merged pr #\${num} via \${method}\\n\`);
   process.exit(0);
 }
 

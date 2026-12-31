@@ -1,9 +1,7 @@
 #!/usr/bin/env node
 //MISE description="AI CLI を呼び出して対象 worktree 内の実装と作業メモ保存を行う"
 
-import { readFile, stat } from "node:fs/promises";
-import path from "node:path";
-import { fileURLToPath } from "node:url";
+import { stat } from "node:fs/promises";
 import { parseArgs } from "node:util";
 import { invokeAgent } from "./_lib/agent-client.mts";
 import {
@@ -13,8 +11,14 @@ import {
   runCli,
   type TaskResult,
 } from "./_lib/cli.mts";
+import {
+  assembleThreeLayerPrompt,
+  buildLayer2Context,
+  loadPromptFile,
+  readIntentDoc,
+} from "./_lib/context.mts";
 import { getIssue } from "./_lib/git.mts";
-import { getPromptsDir, resolveMdwRoot } from "./_lib/root.mts";
+import { resolveMdwRoot } from "./_lib/root.mts";
 import { loadRunState, readRunText, writeRunText } from "./_lib/run-store.mts";
 
 const TASK_NAME = "mdw:implement";
@@ -32,22 +36,6 @@ export interface ImplementData {
   provider: string;
 }
 
-async function readOptionalText(filePath: string): Promise<string | undefined> {
-  try {
-    return await readFile(filePath, "utf8");
-  } catch (error) {
-    if (
-      typeof error === "object" &&
-      error !== null &&
-      "code" in error &&
-      (error as { code?: unknown }).code === "ENOENT"
-    ) {
-      return undefined;
-    }
-    throw error;
-  }
-}
-
 async function directoryExists(targetPath: string): Promise<boolean> {
   try {
     const info = await stat(targetPath);
@@ -55,19 +43,6 @@ async function directoryExists(targetPath: string): Promise<boolean> {
   } catch {
     return false;
   }
-}
-
-async function loadPromptFile(root: string, relativePath: string): Promise<string> {
-  const fromRoot = await readOptionalText(path.join(getPromptsDir(root), relativePath));
-  if (fromRoot !== undefined) {
-    return fromRoot;
-  }
-  const bundledPromptsDir = path.join(path.dirname(fileURLToPath(import.meta.url)), "prompts");
-  const fromBundle = await readOptionalText(path.join(bundledPromptsDir, relativePath));
-  if (fromBundle !== undefined) {
-    return fromBundle;
-  }
-  throw new Error(`プロンプトファイルが見つかりません: ${relativePath}`);
 }
 
 export function buildImplementPrompt(input: {
@@ -81,16 +56,14 @@ export function buildImplementPrompt(input: {
   reviewJson?: string;
   adversarialJson?: string;
 }): string {
-  const layer1 = input.commonPrompt.trim();
-
-  const layer2Sections: string[] = ["## 共有文脈（Layer 2）"];
-  if (input.intentDoc && input.intentDoc.trim().length > 0) {
-    layer2Sections.push(`### docs/intent.md\n\n${input.intentDoc.trim()}`);
-  }
-  layer2Sections.push(
-    `### Issue #${input.issueNumber}: ${input.issueTitle}\n\n${input.issueBody.trim()}`,
-  );
-  const layer2 = layer2Sections.join("\n\n");
+  const layer2 = buildLayer2Context({
+    intentDoc: input.intentDoc,
+    issue: {
+      number: input.issueNumber,
+      title: input.issueTitle,
+      body: input.issueBody,
+    },
+  });
 
   const layer3Sections: string[] = [input.implementPrompt.trim()];
   if (input.existingWorklog && input.existingWorklog.trim().length > 0) {
@@ -108,9 +81,12 @@ export function buildImplementPrompt(input: {
       `## 敵対レビュー指摘（adversarial.json）\n\n\`\`\`json\n${input.adversarialJson.trim()}\n\`\`\``,
     );
   }
-  const layer3 = layer3Sections.join("\n\n");
 
-  return [layer1, layer2, layer3].join("\n\n---\n\n") + "\n";
+  return assembleThreeLayerPrompt(
+    input.commonPrompt,
+    layer2,
+    layer3Sections.join("\n\n"),
+  );
 }
 
 export async function run(options: ImplementOptions): Promise<TaskResult<ImplementData>> {
@@ -130,9 +106,7 @@ export async function run(options: ImplementOptions): Promise<TaskResult<Impleme
   const issueInfo = await getIssue(options.issue, { cwd: root, env });
   const commonPrompt = await loadPromptFile(root, "common.md");
   const implementPrompt = await loadPromptFile(root, "implement.md");
-  const intentDoc =
-    (await readOptionalText(path.join(state.worktreePath, "docs", "intent.md"))) ??
-    (await readOptionalText(path.join(root, "docs", "intent.md")));
+  const intentDoc = await readIntentDoc(state.worktreePath, root);
   const existingWorklog = await readRunText(root, options.issue, "worklog.md");
   const reviewJson = await readRunText(root, options.issue, "review.json");
   const adversarialJson = await readRunText(root, options.issue, "adversarial.json");
