@@ -2,7 +2,7 @@
 
 MDW（mise dev workflows）の公開タスク群です。1 動作＝1 タスク（関数）として独立して実行でき、`_lib/` と `prompts/` には実行権限を付けていないため `mise tasks ls` には公開タスクのみが表示されます。
 
-## 公開タスク一覧（Phase 1〜2）
+## 公開タスク一覧（全 16 タスク）
 
 | タスク | 用途 | 主な引数 |
 | --- | --- | --- |
@@ -17,9 +17,11 @@ MDW（mise dev workflows）の公開タスク群です。1 動作＝1 タスク�
 | `mdw:docs` | 実装結果と作業メモから事実ベースでドキュメント更新 | `--issue <N>` |
 | `mdw:evidence` | 確定差分スナップショット固定と根拠一式（`evidence.md`）作成 | `--issue <N>`, `--test-cmd <cmd>` |
 | `mdw:pr` | commit / push し、`evidence.md` と `worklog.md` を添付した PR 作成・更新 | `--issue <N>`, `--title <text>`, `--draft` |
+| `mdw:review` | 作業メモ・`evidence.md` 非共有の 3 観点ブラインド並列レビュー（`review.json`） | `--issue <N>` |
+| `mdw:adversarial` | 根拠一式と作業メモによる反証レビュー（`adversarial.json` + PR コメント投稿） | `--issue <N>`, `--pr <N>` |
 | `mdw:merge` | 対象 PR をマージ | `--issue <N>` または `--pr <N>`, `--method <merge\|squash\|rebase>` |
 | `mdw:cleanup` | マージ済み・クリーン確認後に worktree を削除 | `--issue <N>` または `<worktreePath>`, `--force` |
-| `mdw:flow:auto` | 標準自走ワークフロー（`worktree` → `implement` → `docs` → `evidence` → `pr` → `merge` → `cleanup`） | `--issue <N>`, `--from <step>` |
+| `mdw:flow:auto` | 標準自走ワークフロー（`worktree` → `implement` → `docs` → `evidence` → `pr` → `review` → `adversarial` → `merge` → `cleanup`） | `--issue <N>`, `--from <step>` |
 
 ## よく使うコマンド例
 
@@ -31,8 +33,16 @@ mise run mdw:intent
 mise run mdw:interview --prompt "新機能の壁打ち"
 mise run mdw:issue:new --prompt "サンプル機能"
 mise run mdw:flow:auto --issue 42
+mise run mdw:review --issue 42
+mise run mdw:adversarial --issue 42
 mise run mdw:cleanup --issue 42
 ```
+
+## プレフィックスキャッシュとブラインド性・書き直し安全弁
+
+- `mdw:evidence` 開始前に `shared-context.md`（Layer 2）をスナップショット固定し、`evidence` → `review`（3 並列）→ `adversarial` の計 5 呼び出しで Layer 1 + Layer 2 がバイト単位で完全一致します。
+- `mdw:review` は `worklog.md` と `evidence.md` を一切読み込まず、差分とコードのみで検証します。
+- `mdw:review` または `mdw:adversarial` が `:ng` を返した場合、`mdw:flow:auto` は `implement` へ戻して根本から書き直します。安全弁の上限（`MDW_MAX_REWRITES`、既定 `3`）を超えると `mdw:<step>:ng` を残したまま `mdw:human:wait` を付与して停止し、人間がラベルを外して再開すると `rewriteCount` が `0` にリセットされます。
 
 ## カスタムワークフロー例（`docs` の除外・差し替え）
 

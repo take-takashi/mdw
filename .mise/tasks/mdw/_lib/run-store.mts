@@ -1,5 +1,5 @@
 import { randomBytes } from "node:crypto";
-import { mkdir, readFile, rename, writeFile } from "node:fs/promises";
+import { mkdir, readFile, rename, rm, writeFile } from "node:fs/promises";
 import path from "node:path";
 import { getIssueRunDir, getRunsRootDir, getWorktreeRootDir } from "./root.mts";
 
@@ -133,6 +133,15 @@ export async function writeRunJson(
   value: unknown,
 ): Promise<string> {
   return writeRunText(root, issue, fileName, `${JSON.stringify(value, null, 2)}\n`);
+}
+
+export async function deleteRunFile(
+  root: string,
+  issue: number,
+  fileName: string,
+): Promise<void> {
+  const filePath = resolveRunFilePath(root, issue, fileName);
+  await rm(filePath, { force: true });
 }
 
 export async function loadRunState(

@@ -414,3 +414,16 @@ export async function mergePr(
   return runGh(["pr", "merge", String(prNumber), `--${method}`], options);
 }
 
+export async function addPrComment(
+  prNumber: number,
+  body: string,
+  options: ExecOptions = {},
+): Promise<void> {
+  await execCommandChecked(
+    "gh",
+    ["pr", "comment", String(prNumber), "--body-file", "-"],
+    { ...options, input: body },
+  );
+}
+
+

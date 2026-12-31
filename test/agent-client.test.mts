@@ -60,6 +60,22 @@ test("buildAgentInvocation supports MDW_<PROVIDER>_CMD, MDW_<ROLE>_CMD, MDW_<ROL
   const inv3 = buildAgentInvocation(subRoleOverride, {});
   assert.equal(inv3.command, "subrole-codex");
   assert.deepEqual(inv3.args, []);
+
+  const agyDefault = resolveAgentConfig(
+    { MDW_DEFAULT_PROVIDER: "agy" },
+    "implement",
+  );
+  const inv4 = buildAgentInvocation(agyDefault, {});
+  assert.equal(inv4.command, "agy");
+  assert.deepEqual(inv4.args, ["-p"]);
+
+  const agyWithModel = resolveAgentConfig(
+    { MDW_DEFAULT_PROVIDER: "agy", MDW_DEFAULT_MODEL: "m1" },
+    "implement",
+  );
+  const inv5 = buildAgentInvocation(agyWithModel, {});
+  assert.equal(inv5.command, "agy");
+  assert.deepEqual(inv5.args, ["-p", "--model", "m1"]);
 });
 
 test("invokeAgent strips API keys under BILLING=subscription and passes shell metacharacters literally without shell:true", async () => {

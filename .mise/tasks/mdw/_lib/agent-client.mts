@@ -19,7 +19,7 @@ export const SUBSCRIPTION_BLOCKED_API_KEYS = [
 export const DEFAULT_PROVIDER_COMMANDS: Record<ProviderName, readonly string[]> = {
   claude: ["claude", "-p"],
   codex: ["codex", "exec"],
-  agy: ["agy"],
+  agy: ["agy", "-p"],
 };
 
 export const PROVIDER_API_KEYS: Record<ProviderName, readonly string[]> = {
@@ -216,3 +216,76 @@ export async function invokeAgent(input: InvokeAgentInput): Promise<InvokeAgentO
     args: invocation.args,
   };
 }
+
+function tryParseJsonObject<T>(candidate: string): { ok: true; value: T } | { ok: false } {
+  try {
+    const parsed = JSON.parse(candidate) as unknown;
+    if (typeof parsed === "object" && parsed !== null && !Array.isArray(parsed)) {
+      return { ok: true, value: parsed as T };
+    }
+    return { ok: false };
+  } catch {
+    return { ok: false };
+  }
+}
+
+export function parseAgentJson<T = Record<string, unknown>>(raw: string): T {
+  const trimmed = raw.trim();
+  if (!trimmed) {
+    throw new Error("AI 出力が空のため JSON を解析できませんでした。");
+  }
+
+  const direct = tryParseJsonObject<T>(trimmed);
+  if (direct.ok) {
+    return direct.value;
+  }
+
+  const fenceRegex = /```(?:json)?\s*\r?\n([\s\S]*?)```/gi;
+  let fenceMatch: RegExpExecArray | null;
+  while ((fenceMatch = fenceRegex.exec(trimmed)) !== null) {
+    const parsed = tryParseJsonObject<T>(fenceMatch[1].trim());
+    if (parsed.ok) {
+      return parsed.value;
+    }
+  }
+
+  // Fallback: balanced brace scan respecting JSON strings and escapes.
+  for (let start = 0; start < trimmed.length; start += 1) {
+    if (trimmed[start] !== "{") {
+      continue;
+    }
+    let depth = 0;
+    let inString = false;
+    let escaped = false;
+    for (let end = start; end < trimmed.length; end += 1) {
+      const ch = trimmed[end];
+      if (inString) {
+        if (escaped) {
+          escaped = false;
+        } else if (ch === "\\") {
+          escaped = true;
+        } else if (ch === '"') {
+          inString = false;
+        }
+        continue;
+      }
+      if (ch === '"') {
+        inString = true;
+      } else if (ch === "{") {
+        depth += 1;
+      } else if (ch === "}") {
+        depth -= 1;
+        if (depth === 0) {
+          const parsed = tryParseJsonObject<T>(trimmed.slice(start, end + 1));
+          if (parsed.ok) {
+            return parsed.value;
+          }
+          break;
+        }
+      }
+    }
+  }
+
+  throw new Error(`AI 出力から有効な JSON オブジェクトを解析できませんでした: ${truncateText(trimmed, 400)}`);
+}
+

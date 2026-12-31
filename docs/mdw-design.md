@@ -354,7 +354,7 @@ export interface InvokeAgentInput {
 | --- | --- | --- | --- | --- |
 | `claude` | `claude -p` | `MDW_CLAUDE_CMD` | `--model <model>` | `MDW_CLAUDE_ARGS` |
 | `codex` | `codex exec` | `MDW_CODEX_CMD` | `--model <model>` | `MDW_CODEX_ARGS` |
-| `agy` | `agy`（インストール版の非対話フラグに準拠） | `MDW_AGY_CMD` | `--model <model>` | `MDW_AGY_ARGS` |
+| `agy` | `agy -p` | `MDW_AGY_CMD` | `--model <model>` | `MDW_AGY_ARGS` |
 
 - **コマンド解決優先度**: `MDW_<ROLE>_<SUBROLE>_CMD` > `MDW_<ROLE>_CMD` > `MDW_<PROVIDER>_CMD` > プロバイダ既定コマンド
 - **引数組み立て順**: 解決したコマンド文字列（空白・クォートを考慮してトークン分割）の末尾に、`MODEL` 指定時の `--model <model>` と `MDW_<PROVIDER>_ARGS`（および任意で `MDW_<ROLE>_ARGS`）のトークンを追加する。`fnox proxy run --sandbox -- claude -p` のようなラッパー指定時も、末尾に追加された引数がそのまま対象 CLI へ渡る。

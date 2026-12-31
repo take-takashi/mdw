@@ -352,3 +352,49 @@ export async function writeSharedContextSnapshot(
     path: snapshotPath,
   };
 }
+
+export async function loadSharedContextSnapshot(
+  root: string,
+  issue: number,
+): Promise<SharedContextSnapshot | undefined> {
+  const { getIssueRunDir } = await import("./root.mts");
+  const { readRunJson, readRunText } = await import("./run-store.mts");
+  const content = await readRunText(root, issue, "shared-context.md");
+  if (content === undefined) {
+    return undefined;
+  }
+  const meta = (await readRunJson<SharedContextMeta>(
+    root,
+    issue,
+    "shared-context.meta.json",
+  )) ?? {
+    baseRef: "main",
+    mergeBase: "",
+    changedFiles: [],
+    totalBytes: Buffer.byteLength(content, "utf8"),
+    maxBytes: 65536,
+    truncated: false,
+    truncatedFiles: [],
+  };
+  return {
+    content,
+    meta,
+    path: path.join(getIssueRunDir(root, issue), "shared-context.md"),
+  };
+}
+
+export async function ensureSharedContextSnapshot(
+  root: string,
+  issue: number,
+  worktreePath: string,
+  baseRef: string,
+  issueInfo: Pick<IssueInfo, "number" | "title" | "body">,
+  env?: NodeJS.ProcessEnv,
+): Promise<SharedContextSnapshot> {
+  const existing = await loadSharedContextSnapshot(root, issue);
+  if (existing) {
+    return existing;
+  }
+  return writeSharedContextSnapshot(root, issue, worktreePath, baseRef, issueInfo, env);
+}
+

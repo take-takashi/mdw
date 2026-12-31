@@ -1,5 +1,5 @@
 #!/usr/bin/env node
-//MISE description="MDW 標準自走ワークフロー（worktree -> implement -> docs -> evidence -> pr -> merge -> cleanup）"
+//MISE description="MDW 標準自走ワークフロー（worktree -> implement -> docs -> evidence -> pr -> review -> adversarial -> merge -> cleanup）"
 
 import { parseArgs } from "node:util";
 import {
@@ -13,6 +13,7 @@ import { getMaxRewrites, loadMdwEnv } from "../_lib/config.mts";
 import { addIssueComment, getIssue } from "../_lib/git.mts";
 import { resolveMdwRoot } from "../_lib/root.mts";
 import { loadRunState, updateRunState, type RunState } from "../_lib/run-store.mts";
+import { run as runAdversarial } from "../adversarial.mts";
 import { run as runCleanup } from "../cleanup.mts";
 import { run as runDocs } from "../docs.mts";
 import { run as runEvidence } from "../evidence.mts";
@@ -20,17 +21,20 @@ import { run as runImplement } from "../implement.mts";
 import { HUMAN_WAIT_LABEL, run as runLabel } from "../label.mts";
 import { run as runMerge } from "../merge.mts";
 import { run as runPr } from "../pr.mts";
+import { run as runReview } from "../review.mts";
 import { run as runWorktree } from "../worktree.mts";
 
 const TASK_NAME = "mdw:flow:auto";
 
-// Phase 2 標準工程（Phase 3 で review / adversarial を pr と merge の間へ接続）
+// 標準自走ワークフロー（各工程の要否・差し替えは別フローファイルで表現する）
 export const STEPS = [
   "worktree",
   "implement",
   "docs",
   "evidence",
   "pr",
+  "review",
+  "adversarial",
   "merge",
   "cleanup",
 ] as const;
@@ -385,11 +389,17 @@ async function executeStep(
     case "pr":
       // 5. 変更をコミット・プッシュし、evidence.md と worklog.md を添付した PR を作成・更新する
       return runPr({ issue, cwd: root, env });
+    case "review":
+      // 6. 作業メモを非共有のまま 3 観点（security / architecture / quality）で並列レビューする
+      return runReview({ issue, cwd: root, env });
+    case "adversarial":
+      // 7. 根拠一式と作業メモを突き合わせて反証レビューし、判定と理由を PR コメントへ投稿する
+      return runAdversarial({ issue, cwd: root, env });
     case "merge":
-      // 6. 対象 PR をマージする
+      // 8. 敵対レビュー通過済みの対象 PR をマージする
       return runMerge({ issue, cwd: root, env });
     case "cleanup":
-      // 7. マージ済みかつクリーンな worktree を後片付けして自走完了する
+      // 9. マージ済みかつクリーンな worktree を後片付けして自走完了する
       return runCleanup({ issue, cwd: root, env });
   }
 }

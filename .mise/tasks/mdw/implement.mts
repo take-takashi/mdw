@@ -89,6 +89,18 @@ export function buildImplementPrompt(input: {
   );
 }
 
+function shouldAttachFeedbackJson(raw: string | undefined): boolean {
+  if (!raw || raw.trim().length === 0) {
+    return false;
+  }
+  try {
+    const parsed = JSON.parse(raw) as { verdict?: unknown };
+    return parsed.verdict === "ng";
+  } catch {
+    return true;
+  }
+}
+
 export async function run(options: ImplementOptions): Promise<TaskResult<ImplementData>> {
   const cwd = options.cwd ?? process.cwd();
   const env = options.env ?? process.env;
@@ -108,8 +120,12 @@ export async function run(options: ImplementOptions): Promise<TaskResult<Impleme
   const implementPrompt = await loadPromptFile(root, "implement.md");
   const intentDoc = await readIntentDoc(state.worktreePath, root);
   const existingWorklog = await readRunText(root, options.issue, "worklog.md");
-  const reviewJson = await readRunText(root, options.issue, "review.json");
-  const adversarialJson = await readRunText(root, options.issue, "adversarial.json");
+  const rawReviewJson = await readRunText(root, options.issue, "review.json");
+  const rawAdversarialJson = await readRunText(root, options.issue, "adversarial.json");
+  const reviewJson = shouldAttachFeedbackJson(rawReviewJson) ? rawReviewJson : undefined;
+  const adversarialJson = shouldAttachFeedbackJson(rawAdversarialJson)
+    ? rawAdversarialJson
+    : undefined;
 
   const prompt = buildImplementPrompt({
     commonPrompt,

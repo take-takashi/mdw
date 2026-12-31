@@ -30,6 +30,7 @@ export interface FakePrState {
   headRefName?: string;
   baseRefName?: string;
   mergeMethod?: string;
+  comments?: string[];
 }
 
 export interface FakeGhState {
@@ -370,6 +371,24 @@ if (args[0] === "pr" && args[1] === "merge") {
   process.exit(0);
 }
 
+if (args[0] === "pr" && args[1] === "comment") {
+  const num = args[2];
+  const pr = state.prs?.[num];
+  if (!pr) {
+    process.stderr.write(\`pr #\${num} not found\\n\`);
+    process.exit(1);
+  }
+  pr.comments = pr.comments || [];
+  let body = "";
+  const idx = args.indexOf("--body-file");
+  if (idx >= 0 && args[idx + 1] === "-") {
+    body = readStdin();
+  }
+  pr.comments.push(body);
+  save();
+  process.exit(0);
+}
+
 process.stderr.write(\`unsupported fake gh args: \${args.join(" ")}\\n\`);
 process.exit(1);
 `;
@@ -422,6 +441,7 @@ let records = [];
 if (existsSync(recordFile)) {
   records = JSON.parse(readFileSync(recordFile, "utf8"));
 }
+const callIndex = records.length;
 records.push({
   argv: process.argv.slice(2),
   stdin,
@@ -443,7 +463,10 @@ let writeRel = defaultWriteRel;
 let writeContent = defaultWriteContent;
 
 if (controlFile && existsSync(controlFile)) {
-  const ctrl = JSON.parse(readFileSync(controlFile, "utf8"));
+  const rawCtrl = JSON.parse(readFileSync(controlFile, "utf8"));
+  const ctrl = Array.isArray(rawCtrl.sequence) && rawCtrl.sequence.length > 0
+    ? rawCtrl.sequence[Math.min(callIndex, rawCtrl.sequence.length - 1)]
+    : rawCtrl;
   if (ctrl.stdout !== undefined) stdout = ctrl.stdout;
   if (ctrl.stderr !== undefined) stderr = ctrl.stderr;
   if (ctrl.exitCode !== undefined) exitCode = ctrl.exitCode;
