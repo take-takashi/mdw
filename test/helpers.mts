@@ -28,6 +28,7 @@ export interface FakePrState {
   title?: string;
   body?: string;
   headRefName?: string;
+  headRefOid?: string;
   baseRefName?: string;
   mergeMethod?: string;
   comments?: string[];
@@ -104,6 +105,7 @@ export async function createFakeGh(
   await writeFile(stateFile, JSON.stringify(initialState, null, 2), "utf8");
   const ghPath = path.join(binDir, "gh");
   const script = `#!/usr/bin/env node
+import { spawnSync } from "node:child_process";
 import { readFileSync, writeFileSync } from "node:fs";
 
 const stateFile = ${JSON.stringify(stateFile)};
@@ -343,6 +345,7 @@ if (args[0] === "pr" && args[1] === "view") {
     url: pr.url ?? \`https://example.test/pull/\${num}\`,
     state: pr.state,
     headRefName: pr.headRefName,
+    headRefOid: pr.headRefOid,
     baseRefName: pr.baseRefName,
   }));
   process.exit(0);
@@ -366,6 +369,10 @@ if (args[0] === "pr" && args[1] === "merge") {
       : "merge";
   pr.state = "MERGED";
   pr.mergeMethod = method;
+  if (pr.headRefName) {
+    const tip = spawnSync("git", ["rev-parse", "--verify", "refs/heads/" + pr.headRefName], { encoding: "utf8" });
+    if (tip.status === 0) pr.headRefOid = tip.stdout.trim();
+  }
   save();
   process.stdout.write(\`merged pr #\${num} via \${method}\\n\`);
   process.exit(0);

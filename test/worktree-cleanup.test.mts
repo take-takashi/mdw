@@ -37,7 +37,7 @@ test("mdw:cleanup guards dirty/unmerged worktrees and removes after git merge or
   const repo = await createTempGitRepo();
   try {
     const ghStateFile = path.join(repo.tempDir, "gh.json");
-    await createFakeGh(repo.binDir, ghStateFile, {
+    const gh = await createFakeGh(repo.binDir, ghStateFile, {
       authOk: true,
       issues: {},
       prs: { "99": { state: "MERGED" } },
@@ -74,9 +74,26 @@ test("mdw:cleanup guards dirty/unmerged worktrees and removes after git merge or
     gitSync(wt2Path, ["commit", "-m", "feat: squashed change"]);
     await updateRunState(repo.repoDir, 32, { prNumber: 99 });
 
+    const branch = wt2.data!.branch;
+    gitSync(wt2Path, ["push", "origin", branch]);
+    const headRefOid = gitSync(wt2Path, ["rev-parse", "HEAD"]);
+    const state = await gh.readState();
+    for (const fields of [
+      {},
+      { headRefName: "another", headRefOid },
+      { headRefName: branch, headRefOid: gitSync(wt2Path, ["rev-parse", "HEAD^"]) },
+    ]) {
+      state.prs!["99"] = { state: "MERGED", ...fields };
+      await gh.writeState(state);
+      assert.equal((await runCleanup({ issue: 32, cwd: repo.repoDir, env })).status, "wait");
+      assert.equal(gitSync(repo.originDir, ["rev-parse", branch]), headRefOid);
+    }
+    state.prs!["99"] = { state: "MERGED", headRefName: branch, headRefOid };
+    await gh.writeState(state);
     const cleaned2 = await runCleanup({ issue: 32, cwd: repo.repoDir, env });
     assert.equal(cleaned2.status, "done");
     assert.equal(cleaned2.data?.localBranchDeleted, true);
+    assert.equal(cleaned2.data?.remoteBranchDeleted, true);
     assert.equal(cleaned2.data?.prMerged, true);
     await assert.rejects(() => access(wt2Path));
   } finally {
@@ -142,3 +159,46 @@ for (const mode of ["merged", "already deleted", "force", "diverged", "no origin
       mode === "force" || mode === "diverged");
   });
 }
+
+test("mdw:worktree validates refs and fetches literal plus-prefixed branches", async (t) => {
+  const repo = await createTempGitRepo();
+  t.after(repo.cleanup);
+  const cwd = repo.repoDir;
+  const setHead = (name: string) =>
+    gitSync(cwd, ["symbolic-ref", "refs/remotes/origin/HEAD", `refs/remotes/origin/${name}`]);
+  setHead("-invalid");
+  assert.equal((await runWorktree({ cwd, issue: 61 })).data?.base, "origin/main");
+  for (const base of ["-invalid", "origin/-invalid", "origin/"]) {
+    await assert.rejects(runWorktree({ cwd, issue: 62, base }), /不正/);
+  }
+  gitSync(repo.originDir, ["branch", "+topic", "main"]);
+  setHead("+topic");
+  assert.equal((await runWorktree({ cwd, issue: 62 })).data?.base, "origin/+topic");
+  assert.equal((await runWorktree({ cwd, issue: 61 })).data?.base, "origin/main");
+});
+
+test("mdw:worktree falls back to cached origin then local base when offline", async (t) => {
+  const repo = await createTempGitRepo();
+  t.after(repo.cleanup);
+  const cwd = repo.repoDir;
+  gitSync(cwd, ["remote", "set-url", "origin", path.join(repo.tempDir, "missing")]);
+  gitSync(cwd, ["remote", "set-head", "origin", "-d"]);
+  gitSync(cwd, ["checkout", "--detach"]);
+  assert.equal((await runWorktree({ cwd, issue: 63 })).data?.base, "origin/main");
+  gitSync(cwd, ["branch", "-dr", "origin/main"]);
+  assert.equal((await runWorktree({ cwd, issue: 64 })).data?.base, "main");
+});
+
+test("mdw:cleanup checks merge status before recovering a leftover branch", async (t) => {
+  const repo = await createTempGitRepo();
+  t.after(repo.cleanup);
+  const cwd = repo.repoDir;
+  const issue = 65;
+  const { worktreePath, branch } = (await runWorktree({ cwd, issue })).data!;
+  gitSync(worktreePath, ["commit", "--allow-empty", "-m", "pending"]);
+  gitSync(cwd, ["worktree", "remove", worktreePath]);
+  assert.equal((await runCleanup({ cwd, issue })).status, "wait");
+  gitSync(cwd, ["merge", branch]);
+  assert.equal((await runCleanup({ cwd, issue })).data?.localBranchDeleted, true);
+  assert.equal((await runCleanup({ cwd, issue })).data?.alreadyCleaned, true);
+});

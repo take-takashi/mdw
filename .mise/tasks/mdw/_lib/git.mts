@@ -426,4 +426,7 @@ export async function addPrComment(
   );
 }
 
-
+export function isSafeBaseRef(ref: string): boolean {
+  const name = ref.replace(/^(?:refs\/remotes\/origin|refs\/heads|origin)\//, "");
+  return name.length > 0 && !name.startsWith("-") && !/[\s\x00-\x1f\x7f:]/.test(name);
+}

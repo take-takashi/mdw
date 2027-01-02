@@ -13,7 +13,7 @@ import {
   type TaskResult,
 } from "./_lib/cli.mts";
 import { getCleanupIgnoredPaths, loadMdwEnv } from "./_lib/config.mts";
-import { execCommandChecked, runGh, runGit } from "./_lib/git.mts";
+import { execCommandChecked, isSafeBaseRef, runGh, runGit } from "./_lib/git.mts";
 import { getWorktreeRootDir, resolveMdwRoot } from "./_lib/root.mts";
 import { loadRunState } from "./_lib/run-store.mts";
 
@@ -102,9 +102,12 @@ async function isBranchAncestorOf(
   baseRef: string,
   env: NodeJS.ProcessEnv,
 ): Promise<boolean> {
-  const candidates = baseRef.startsWith("origin/") ? [baseRef, baseRef.slice("origin/".length)] : [baseRef, `origin/${baseRef}`];
+  if (!isSafeBaseRef(baseRef)) return false;
+  const candidates = baseRef.startsWith("origin/")
+    ? [`refs/remotes/${baseRef}`, `refs/heads/${baseRef.slice("origin/".length)}`]
+    : [baseRef, `refs/remotes/origin/${baseRef}`];
   for (const candidate of candidates) {
-    const check = await runGit(["merge-base", "--is-ancestor", branch, candidate], {
+    const check = await runGit(["merge-base", "--is-ancestor", "--", branch, candidate], {
       cwd: root,
       env,
     });
@@ -122,6 +125,7 @@ async function deleteRemoteBranch(
   env: NodeJS.ProcessEnv,
 ): Promise<boolean> {
   const opts = { cwd: root, env };
+  if ((await runGit(["remote", "get-url", "origin"], opts)).exitCode !== 0) return false;
   const ref = `refs/heads/${branch}`;
   const result = await runGit(["ls-remote", "--heads", "origin", ref], opts);
   if (result.exitCode !== 0) {
@@ -144,9 +148,11 @@ async function deleteRemoteBranch(
 async function isPrMerged(
   root: string,
   prNumber: number,
+  branch: string,
+  tip: string,
   env: NodeJS.ProcessEnv,
 ): Promise<boolean> {
-  const result = await runGh(["pr", "view", String(prNumber), "--json", "state"], {
+  const result = await runGh(["pr", "view", String(prNumber), "--json", "state,headRefName,headRefOid"], {
     cwd: root,
     env,
   });
@@ -154,8 +160,8 @@ async function isPrMerged(
     return false;
   }
   try {
-    const parsed = JSON.parse(result.stdout) as { state?: string };
-    return parsed.state?.toUpperCase() === "MERGED";
+    const parsed = JSON.parse(result.stdout) as { state?: string; headRefName?: string; headRefOid?: string };
+    return parsed.state === "MERGED" && parsed.headRefName === branch && parsed.headRefOid === tip;
   } catch {
     return false;
   }
@@ -186,7 +192,17 @@ export async function run(options: CleanupOptions): Promise<TaskResult<CleanupDa
   const entry = registered.find((item) => normalizePath(item.path) === targetNormalized);
   const exists = await pathExists(targetPath);
 
-  if (!entry && !exists) {
+  const branchName = entry?.branch ?? state?.branch;
+  const baseRef = state?.base ?? "main";
+  const mergedEnv = await loadMdwEnv(root, env);
+  const ignoredPatterns = getCleanupIgnoredPaths(mergedEnv);
+  const workBranch = branchName && branchName !== baseRef &&
+    branchName !== baseRef.replace(/^(?:refs\/remotes\/origin|refs\/heads|origin)\//, "") ? branchName : undefined;
+  const missing = !entry && !exists;
+  const leftover = missing && !options.worktreePath && workBranch &&
+    !registered.some((item) => item.branch === workBranch) &&
+    (await runGit(["show-ref", "--verify", "--quiet", `refs/heads/${workBranch}`], { cwd: root, env })).exitCode === 0;
+  if (missing && !leftover) {
     await runGit(["worktree", "prune"], { cwd: root, env });
     logInfo(TASK_NAME, `worktree は既に削除済みです: ${targetPath}`);
     return {
@@ -202,12 +218,6 @@ export async function run(options: CleanupOptions): Promise<TaskResult<CleanupDa
     };
   }
 
-  const branchName = entry?.branch ?? state?.branch;
-  const baseRef = state?.base ?? "main";
-  const mergedEnv = await loadMdwEnv(root, env);
-  const ignoredPatterns = getCleanupIgnoredPaths(mergedEnv);
-  const isWorkBranch = branchName && branchName !== baseRef &&
-    branchName !== baseRef.replace(/^(?:refs\/remotes\/origin|refs\/heads|origin)\//, "");
   let prMerged = false;
   let mergedTip: string | undefined;
 
@@ -239,12 +249,12 @@ export async function run(options: CleanupOptions): Promise<TaskResult<CleanupDa
       }
     }
 
-    if (isWorkBranch) {
-      const tip = await runGit(["rev-parse", "--verify", `refs/heads/${branchName}`], { cwd: root, env });
-      mergedTip = tip.stdout.trim();
-      const mergedByGit = await isBranchAncestorOf(root, mergedTip, baseRef, env);
-      if (!mergedByGit && state?.prNumber !== undefined) {
-        prMerged = await isPrMerged(root, state.prNumber, env);
+    if (workBranch) {
+      const tip = await runGit(["rev-parse", "--verify", `refs/heads/${workBranch}`], { cwd: root, env });
+      if (tip.exitCode === 0 && tip.stdout.trim()) mergedTip = tip.stdout.trim();
+      const mergedByGit = mergedTip && await isBranchAncestorOf(root, mergedTip, baseRef, env);
+      if (mergedTip && !mergedByGit && state?.prNumber !== undefined) {
+        prMerged = await isPrMerged(root, state.prNumber, workBranch, mergedTip, env);
       }
       if (!mergedByGit && !prMerged) {
         return {
@@ -272,24 +282,26 @@ export async function run(options: CleanupOptions): Promise<TaskResult<CleanupDa
     }
   }
 
-  const removeArgs = ["worktree", "remove", ...(force ? ["--force"] : []), targetPath];
-  const removeResult = await runGit(removeArgs, { cwd: root, env });
-  if (removeResult.exitCode !== 0 && !(!entry && exists)) {
-    throw new Error(
-      `worktree の削除に失敗しました (${targetPath}): ${removeResult.stderr.trim() || removeResult.stdout.trim()}`,
-    );
+  if (!missing) {
+    const removeArgs = ["worktree", "remove", ...(force ? ["--force"] : []), targetPath];
+    const removeResult = await runGit(removeArgs, { cwd: root, env });
+    if (removeResult.exitCode !== 0 && !(!entry && exists)) {
+      throw new Error(
+        `worktree の削除に失敗しました (${targetPath}): ${removeResult.stderr.trim() || removeResult.stdout.trim()}`,
+      );
+    }
+    logInfo(TASK_NAME, `worktree を削除: ${targetPath}`);
   }
   await runGit(["worktree", "prune"], { cwd: root, env });
-  logInfo(TASK_NAME, `worktree を削除: ${targetPath}`);
 
   let localBranchDeleted: boolean | undefined;
   let remoteBranchDeleted: boolean | undefined;
-  if (isWorkBranch) {
-    const local = await runGit(["branch", "-D", "--", branchName], { cwd: root, env });
+  if (workBranch) {
+    const local = await runGit(["branch", "-D", "--", workBranch], { cwd: root, env });
     localBranchDeleted = local.exitCode === 0;
     logInfo(TASK_NAME, `${localBranchDeleted ? "削除" : "警告: 削除失敗"}: ローカル ${branchName}`);
     if (!force && mergedTip) {
-      remoteBranchDeleted = await deleteRemoteBranch(root, branchName, mergedTip, env);
+      remoteBranchDeleted = await deleteRemoteBranch(root, workBranch, mergedTip, env);
     }
   }
 
