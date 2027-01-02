@@ -49,11 +49,13 @@ runs/
 const MODELS_ENV_TEMPLATE = `# .mdw/models.env（秘密情報は書かない）
 MDW_DEFAULT_PROVIDER=claude
 # MDW_DEFAULT_MODEL=            # 未指定なら CLI 側の既定モデルに委譲
+# MDW_DEFAULT_EFFORT=
 MDW_DEFAULT_BILLING=subscription
 
 # 役割別の上書き（必要な項目のみ指定）
 # MDW_IMPLEMENT_PROVIDER=claude
 # MDW_IMPLEMENT_MODEL=
+# MDW_IMPLEMENT_EFFORT=
 # MDW_DOCS_PROVIDER=claude
 # MDW_EVIDENCE_PROVIDER=claude
 # MDW_REVIEW_PROVIDER=codex

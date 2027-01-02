@@ -14,11 +14,13 @@ import {
   isValidRole,
   loadMdwEnv,
   resolveAgentConfig,
+  resolveEffort,
   type AgentRole,
   type ResolvedAgentConfig,
 } from "./_lib/config.mts";
 import { commandExists, execCommand, runGh } from "./_lib/git.mts";
 import { resolveMdwRoot } from "./_lib/root.mts";
+import { REVIEW_PERSPECTIVES } from "./review.mts";
 
 const TASK_NAME = "mdw:check";
 const AGY_AUTH_TIMEOUT_MS = 15000;
@@ -155,14 +157,20 @@ export async function run(options: CheckOptions = {}): Promise<TaskResult<CheckD
   for (const role of rolesToCheck) {
     try {
       const config = resolveAgentConfig(mergedEnv, role);
+      if (role === "review") {
+        for (const perspective of REVIEW_PERSPECTIVES) {
+          resolveEffort(mergedEnv, role, perspective);
+        }
+      }
       const invocation = buildAgentInvocation(config, env);
       const exists = await commandExists(invocation.command, invocation.env);
+      const effort = config.effort ? `, effort=${config.effort}` : "";
       checks.push({
         name: `agent:${role}`,
         ok: exists,
         detail: exists
-          ? `provider=${config.provider}, billing=${config.billing}, cmd=${invocation.command}`
-          : `実行ファイルが見つかりません: ${invocation.command} (provider=${config.provider}, billing=${config.billing})`,
+          ? `provider=${config.provider}, billing=${config.billing}, cmd=${invocation.command}${effort}`
+          : `実行ファイルが見つかりません: ${invocation.command} (provider=${config.provider}, billing=${config.billing}${effort})`,
       });
       if (config.provider === "agy" && config.billing === "subscription" && exists) {
         const agyBin = resolveAgyBinary(config, invocation);
