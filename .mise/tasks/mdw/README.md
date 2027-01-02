@@ -12,7 +12,7 @@ MDW（mise dev workflows）の公開タスク群です。1 動作＝1 タスク�
 | `mdw:interview` | 壁打ちプロンプト出力または対話 AI CLI 起動 | `--prompt`, `--topic <text>`, `--provider <name>`, `--json` |
 | `mdw:issue:new` | Issue テンプレート出力または `mdw:issue:done` 付き起票 | `--prompt`, `--title <text>`, `--body` / `--body-file`, `--label`, `--dry-run`, `--json` |
 | `mdw:label` | Issue の `mdw:*` ラベル遷移（非 `mdw:` ラベルは保持） | `--issue <N>` と `--set <label>` / `--wait` / `--clear-wait` |
-| `mdw:worktree` | `.worktree/issue-<N>` の作成・再利用・セットアップ実行 | `--issue <N>`, `--branch <name>`, `--base <ref>` |
+| `mdw:worktree` | `.worktree/issue-<N>` の作成・再利用・セットアップ実行（既定は origin を優先） | `--issue <N>`, `--branch <name>`, `--base <ref>` |
 | `mdw:implement` | 3 層プロンプトで AI CLI を呼び出し、実装と `worklog.md` 保存 | `--issue <N>` |
 | `mdw:docs` | 実装結果と作業メモから事実ベースでドキュメント更新 | `--issue <N>` |
 | `mdw:evidence` | 確定差分スナップショット固定と根拠一式（`evidence.md`）作成 | `--issue <N>`, `--test-cmd <cmd>` |
@@ -20,8 +20,13 @@ MDW（mise dev workflows）の公開タスク群です。1 動作＝1 タスク�
 | `mdw:review` | 作業メモ・`evidence.md` 非共有の 3 観点ブラインド並列レビュー（`review.json`） | `--issue <N>` |
 | `mdw:adversarial` | 根拠一式と作業メモによる反証レビュー（`adversarial.json` + PR コメント投稿） | `--issue <N>`, `--pr <N>` |
 | `mdw:merge` | 対象 PR をマージ | `--issue <N>` または `--pr <N>`, `--method <merge\|squash\|rebase>` |
-| `mdw:cleanup` | マージ済み・クリーン確認後に worktree を削除 | `--issue <N>` または `<worktreePath>`, `--force` |
+| `mdw:cleanup` | マージ済み・クリーン確認後に worktree とローカル・リモートの作業ブランチを削除 | `--issue <N>` または `<worktreePath>`, `--force` |
 | `mdw:flow:auto` | 標準自走ワークフロー（`worktree` → `implement` → `docs` → `evidence` → `pr` → `review` → `adversarial` → `merge` → `cleanup`） | `--issue <N>`, `--from <step>` |
+
+## worktree のベースと後片付け
+
+- `mdw:worktree` は新規作成時に `origin/HEAD`（未設定なら現在のブランチ、detached HEAD なら `main`）からベース名を決め、`git fetch -- origin refs/heads/<名前>` を試みます。手元に `origin/<名前>` があれば分岐元と差分計算の基準に使います。取得失敗時は警告を出し、手元の参照を使います。origin がなければローカルブランチを使います。親のブランチは更新しません。`--base` で指定したブランチやタグはそのまま使います。既存 worktree の再利用時は fetch せず、指定がなければ保存済みのベースを優先します。
+- `mdw:cleanup` はローカルまたは origin のベースへのマージ、または PR の `MERGED` と作業ブランチ名・先端コミットの一致を確認します。worktree 削除後、ベース自身を除く作業ブランチをローカルから削除し、origin でも同じ先端の場合に削除します。`--issue` で再実行すると、worktree 削除後に残った未使用のローカル作業ブランチも同じ条件で処理します。リモートが削除済みでも完了し、確認・削除失敗時は警告を出して完了します。`--force` は未コミット変更とマージの確認を省略し、リモートブランチを残します。
 
 ## よく使うコマンド例
 

@@ -14,9 +14,9 @@ import {
   type TaskResult,
 } from "./_lib/cli.mts";
 import { getWorktreeSetupCmd, loadMdwEnv } from "./_lib/config.mts";
-import { execCommand, execCommandChecked, runGit } from "./_lib/git.mts";
+import { execCommand, execCommandChecked, isSafeBaseRef, runGit } from "./_lib/git.mts";
 import { getWorktreeRootDir, resolveMdwRoot } from "./_lib/root.mts";
-import { ensureWorktreeGitignore, updateRunState } from "./_lib/run-store.mts";
+import { ensureWorktreeGitignore, loadRunState, updateRunState } from "./_lib/run-store.mts";
 
 const TASK_NAME = "mdw:worktree";
 
@@ -78,41 +78,38 @@ async function listRegisteredWorktrees(
 
 async function detectBaseBranch(
   root: string,
-  explicitBase: string | undefined,
   env: NodeJS.ProcessEnv,
+  fetchRemote: boolean,
 ): Promise<string> {
-  if (explicitBase && explicitBase.trim().length > 0) {
-    return explicitBase.trim();
+  const opts = { cwd: root, env };
+  async function symbolicBranch(ref: string, prefix: string): Promise<string | undefined> {
+    const result = await runGit(["symbolic-ref", "--quiet", ref], opts);
+    if (result.exitCode !== 0 || !result.stdout.startsWith(prefix)) return undefined;
+    const name = result.stdout.trimEnd().slice(prefix.length);
+    if (!isSafeBaseRef(name)) return undefined;
+    const check = await runGit(["check-ref-format", "--branch", name], opts);
+    return check.exitCode === 0 ? name : undefined;
   }
 
-  const originHead = await runGit(
-    ["symbolic-ref", "--short", "refs/remotes/origin/HEAD"],
-    { cwd: root, env },
-  );
-  if (originHead.exitCode === 0) {
-    const ref = originHead.stdout.trim();
-    const shortName = ref.replace(/^origin\//, "");
-    const localCheck = await runGit(
-      ["show-ref", "--verify", "--quiet", `refs/heads/${shortName}`],
-      { cwd: root, env },
+  const shortName = await symbolicBranch("refs/remotes/origin/HEAD", "refs/remotes/origin/") ??
+    await symbolicBranch("HEAD", "refs/heads/") ?? "main";
+  const origin = await runGit(["remote", "get-url", "origin"], opts);
+  if (origin.exitCode === 0) {
+    if (fetchRemote) {
+      const fetch = await runGit(["fetch", "--", "origin", `refs/heads/${shortName}`], opts);
+      if (fetch.exitCode !== 0) {
+        logInfo(TASK_NAME, `警告: origin/${shortName} の取得に失敗したため、手元の参照を使用します。`);
+      }
+    }
+    const remote = await runGit(
+      ["show-ref", "--verify", "--quiet", `refs/remotes/origin/${shortName}`],
+      opts,
     );
-    if (localCheck.exitCode === 0) {
-      return shortName;
-    }
-    if (ref.length > 0) {
-      return ref;
+    if (remote.exitCode === 0) {
+      return `origin/${shortName}`;
     }
   }
-
-  const currentBranch = await runGit(["symbolic-ref", "--short", "HEAD"], {
-    cwd: root,
-    env,
-  });
-  if (currentBranch.exitCode === 0 && currentBranch.stdout.trim().length > 0) {
-    return currentBranch.stdout.trim();
-  }
-
-  return "main";
+  return shortName;
 }
 
 async function pathExists(targetPath: string): Promise<boolean> {
@@ -129,10 +126,8 @@ export async function run(options: WorktreeOptions): Promise<TaskResult<Worktree
   const env = options.env ?? process.env;
   const root = await resolveMdwRoot(cwd, env);
   const branch = options.branch?.trim() || `mdw/issue-${options.issue}`;
-  const base = await detectBaseBranch(root, options.base, env);
-  const worktreePath = path.join(getWorktreeRootDir(root), `issue-${options.issue}`);
 
-  await ensureWorktreeGitignore(root);
+  const worktreePath = path.join(getWorktreeRootDir(root), `issue-${options.issue}`);
 
   const registered = await listRegisteredWorktrees(root, env);
   const targetNormalized = normalizePath(worktreePath);
@@ -140,11 +135,18 @@ export async function run(options: WorktreeOptions): Promise<TaskResult<Worktree
     (entry) => normalizePath(entry.path) === targetNormalized,
   );
 
+  const blocked = !existingEntry && await pathExists(worktreePath);
+  const state = existingEntry ? await loadRunState(root, options.issue) : undefined;
+  const base = options.base?.trim() || state?.base ||
+    await detectBaseBranch(root, env, !existingEntry && !blocked);
+  if (!isSafeBaseRef(base)) throw new Error("不正なベース参照です。");
+  await ensureWorktreeGitignore(root);
+
   let reused = false;
   if (existingEntry) {
     reused = true;
     logInfo(TASK_NAME, `既存 worktree を再利用: ${worktreePath}`);
-  } else if (await pathExists(worktreePath)) {
+  } else if (blocked) {
     return {
       task: TASK_NAME,
       status: "wait",
@@ -164,14 +166,14 @@ export async function run(options: WorktreeOptions): Promise<TaskResult<Worktree
       { cwd: root, env },
     );
     if (branchExists.exitCode === 0) {
-      await execCommandChecked("git", ["worktree", "add", worktreePath, branch], {
+      await execCommandChecked("git", ["worktree", "add", "--", worktreePath, branch], {
         cwd: root,
         env,
       });
     } else {
       await execCommandChecked(
         "git",
-        ["worktree", "add", "-b", branch, worktreePath, base],
+        ["worktree", "add", "-b", branch, "--", worktreePath, base],
         { cwd: root, env },
       );
     }
