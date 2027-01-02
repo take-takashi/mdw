@@ -63,6 +63,7 @@ test("mdw:cleanup guards dirty/unmerged worktrees and removes after git merge or
     gitSync(repo.repoDir, ["merge", "--no-ff", "mdw/issue-31", "-m", "merge issue-31"]);
     const cleaned1 = await runCleanup({ issue: 31, cwd: repo.repoDir, env });
     assert.equal(cleaned1.status, "done");
+    assert.equal(cleaned1.data?.localBranchDeleted, true);
     await assert.rejects(() => access(wt1Path));
 
     // Case 2: squash-merge style (not git ancestor, but PR state is MERGED)
@@ -75,9 +76,69 @@ test("mdw:cleanup guards dirty/unmerged worktrees and removes after git merge or
 
     const cleaned2 = await runCleanup({ issue: 32, cwd: repo.repoDir, env });
     assert.equal(cleaned2.status, "done");
+    assert.equal(cleaned2.data?.localBranchDeleted, true);
     assert.equal(cleaned2.data?.prMerged, true);
     await assert.rejects(() => access(wt2Path));
   } finally {
     await repo.cleanup();
   }
 });
+
+test("mdw:worktree fetches origin without moving local main and respects explicit refs", async (t) => {
+  const repo = await createTempGitRepo();
+  t.after(repo.cleanup);
+  const cwd = repo.repoDir;
+  const old = gitSync(cwd, ["rev-parse", "main"]);
+  gitSync(cwd, ["tag", "initial"]);
+  gitSync(cwd, ["checkout", "-b", "publisher"]);
+  gitSync(cwd, ["commit", "--allow-empty", "-m", "remote update"]);
+  const latest = gitSync(cwd, ["rev-parse", "HEAD"]);
+  gitSync(repo.originDir, ["fetch", cwd, "publisher:main"]);
+  gitSync(cwd, ["checkout", "main"]);
+  assert.equal(gitSync(cwd, ["rev-parse", "origin/main"]), old);
+  await writeFile(path.join(cwd, "README.md"), "in progress");
+  const status = gitSync(cwd, ["status", "--porcelain"]);
+  for (const [index, base] of [undefined, "main", "initial"].entries()) {
+    const result = await runWorktree({ issue: 41 + index, cwd, base });
+    assert.equal(result.data?.base, base ?? "origin/main");
+    assert.equal(gitSync(result.data!.worktreePath, ["rev-parse", "HEAD"]), base ? old : latest);
+  }
+  assert.equal(gitSync(cwd, ["rev-parse", "main"]), old);
+  assert.equal(gitSync(cwd, ["status", "--porcelain"]), status);
+});
+
+for (const mode of ["merged", "already deleted", "force", "diverged", "no origin"]) {
+  test(`mdw:cleanup handles ${mode}`, async (t) => {
+    const repo = await createTempGitRepo();
+    t.after(repo.cleanup);
+    const cwd = repo.repoDir;
+    const issue = 50;
+    if (mode === "no origin") gitSync(cwd, ["remote", "remove", "origin"]);
+    const { branch, worktreePath, base } = (await runWorktree({ cwd, issue })).data!;
+    assert.equal(base, mode === "no origin" ? "main" : "origin/main");
+    gitSync(worktreePath, ["commit", "--allow-empty", "-m", "feature"]);
+    if (mode === "no origin") {
+      gitSync(cwd, ["merge", branch]);
+    } else {
+      gitSync(cwd, ["push", "origin", branch]);
+      if (mode !== "force") {
+        gitSync(repo.originDir, ["update-ref", "refs/heads/main", branch]);
+        gitSync(cwd, ["fetch", "origin", "main"]);
+        assert.notEqual(gitSync(cwd, ["rev-parse", "main"]), gitSync(cwd, ["rev-parse", "origin/main"]));
+      }
+      if (mode === "already deleted") gitSync(cwd, ["push", "origin", "--delete", branch]);
+      if (mode === "diverged") {
+        gitSync(cwd, ["commit", "--allow-empty", "-m", "other"]);
+        gitSync(cwd, ["push", "--force", "origin", `HEAD:${branch}`]);
+      }
+    }
+    const result = await runCleanup({ cwd, issue, force: mode === "force" });
+    assert.equal(result.status, "done");
+    assert.equal(result.data?.localBranchDeleted, true);
+    assert.equal(result.data?.remoteBranchDeleted, mode === "force" ? undefined : mode === "merged");
+    await assert.rejects(access(worktreePath));
+    assert.equal(gitSync(cwd, ["branch", "--list", branch]), "");
+    assert.equal(Boolean(gitSync(repo.originDir, ["branch", "--list", branch])),
+      mode === "force" || mode === "diverged");
+  });
+}

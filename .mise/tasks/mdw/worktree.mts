@@ -85,34 +85,29 @@ async function detectBaseBranch(
     return explicitBase.trim();
   }
 
-  const originHead = await runGit(
-    ["symbolic-ref", "--short", "refs/remotes/origin/HEAD"],
-    { cwd: root, env },
-  );
-  if (originHead.exitCode === 0) {
-    const ref = originHead.stdout.trim();
-    const shortName = ref.replace(/^origin\//, "");
-    const localCheck = await runGit(
-      ["show-ref", "--verify", "--quiet", `refs/heads/${shortName}`],
-      { cwd: root, env },
+  const opts = { cwd: root, env };
+  const originHead = await runGit(["symbolic-ref", "--short", "refs/remotes/origin/HEAD"], opts);
+  const shortName = originHead.stdout.trim().replace(/^origin\//, "") ||
+    (await runGit(["symbolic-ref", "--short", "HEAD"], opts)).stdout.trim();
+  if (!shortName) {
+    return "main";
+  }
+
+  const origin = await runGit(["remote", "get-url", "origin"], opts);
+  if (origin.exitCode === 0) {
+    const fetch = await runGit(["fetch", "origin", shortName], opts);
+    if (fetch.exitCode !== 0) {
+      logInfo(TASK_NAME, `警告: origin/${shortName} の取得に失敗したため、手元の参照を使用します。`);
+    }
+    const remote = await runGit(
+      ["show-ref", "--verify", "--quiet", `refs/remotes/origin/${shortName}`],
+      opts,
     );
-    if (localCheck.exitCode === 0) {
-      return shortName;
-    }
-    if (ref.length > 0) {
-      return ref;
+    if (remote.exitCode === 0) {
+      return `origin/${shortName}`;
     }
   }
-
-  const currentBranch = await runGit(["symbolic-ref", "--short", "HEAD"], {
-    cwd: root,
-    env,
-  });
-  if (currentBranch.exitCode === 0 && currentBranch.stdout.trim().length > 0) {
-    return currentBranch.stdout.trim();
-  }
-
-  return "main";
+  return shortName;
 }
 
 async function pathExists(targetPath: string): Promise<boolean> {

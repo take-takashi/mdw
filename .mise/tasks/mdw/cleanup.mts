@@ -33,6 +33,8 @@ export interface CleanupData {
   branch?: string;
   alreadyCleaned: boolean;
   prMerged: boolean;
+  localBranchDeleted?: boolean;
+  remoteBranchDeleted?: boolean;
 }
 
 function normalizePath(targetPath: string): string {
@@ -100,7 +102,7 @@ async function isBranchAncestorOf(
   baseRef: string,
   env: NodeJS.ProcessEnv,
 ): Promise<boolean> {
-  const candidates = baseRef.startsWith("origin/") ? [baseRef] : [baseRef, `origin/${baseRef}`];
+  const candidates = baseRef.startsWith("origin/") ? [baseRef, baseRef.slice("origin/".length)] : [baseRef, `origin/${baseRef}`];
   for (const candidate of candidates) {
     const check = await runGit(["merge-base", "--is-ancestor", branch, candidate], {
       cwd: root,
@@ -111,6 +113,32 @@ async function isBranchAncestorOf(
     }
   }
   return false;
+}
+
+async function deleteRemoteBranch(
+  root: string,
+  branch: string,
+  expectedTip: string,
+  env: NodeJS.ProcessEnv,
+): Promise<boolean> {
+  const opts = { cwd: root, env };
+  const ref = `refs/heads/${branch}`;
+  const result = await runGit(["ls-remote", "--heads", "origin", ref], opts);
+  if (result.exitCode !== 0) {
+    logInfo(TASK_NAME, `警告: origin/${branch} の存在を確認できませんでした。`);
+    return false;
+  }
+  if (!result.stdout.trim()) {
+    return false;
+  }
+  // マージ確認後に別のコミットが push されていたら削除しない。
+  const push = await runGit(
+    ["push", `--force-with-lease=${ref}:${expectedTip}`, "origin", "--delete", ref],
+    opts,
+  );
+  const deleted = push.exitCode === 0;
+  logInfo(TASK_NAME, `${deleted ? "削除" : "警告: 削除失敗"}: origin/${branch}`);
+  return deleted;
 }
 
 async function isPrMerged(
@@ -178,7 +206,10 @@ export async function run(options: CleanupOptions): Promise<TaskResult<CleanupDa
   const baseRef = state?.base ?? "main";
   const mergedEnv = await loadMdwEnv(root, env);
   const ignoredPatterns = getCleanupIgnoredPaths(mergedEnv);
+  const isWorkBranch = branchName && branchName !== baseRef &&
+    branchName !== baseRef.replace(/^(?:refs\/remotes\/origin|refs\/heads|origin)\//, "");
   let prMerged = false;
+  let mergedTip: string | undefined;
 
   if (!force) {
     if (exists) {
@@ -208,8 +239,10 @@ export async function run(options: CleanupOptions): Promise<TaskResult<CleanupDa
       }
     }
 
-    if (branchName && branchName !== baseRef) {
-      const mergedByGit = await isBranchAncestorOf(root, branchName, baseRef, env);
+    if (isWorkBranch) {
+      const tip = await runGit(["rev-parse", "--verify", `refs/heads/${branchName}`], { cwd: root, env });
+      mergedTip = tip.stdout.trim();
+      const mergedByGit = await isBranchAncestorOf(root, mergedTip, baseRef, env);
       if (!mergedByGit && state?.prNumber !== undefined) {
         prMerged = await isPrMerged(root, state.prNumber, env);
       }
@@ -249,9 +282,15 @@ export async function run(options: CleanupOptions): Promise<TaskResult<CleanupDa
   await runGit(["worktree", "prune"], { cwd: root, env });
   logInfo(TASK_NAME, `worktree を削除: ${targetPath}`);
 
-  if (branchName && branchName !== baseRef && branchName !== baseRef.replace(/^origin\//, "")) {
-    const deleteFlag = prMerged ? "-D" : "-d";
-    await runGit(["branch", deleteFlag, branchName], { cwd: root, env });
+  let localBranchDeleted: boolean | undefined;
+  let remoteBranchDeleted: boolean | undefined;
+  if (isWorkBranch) {
+    const local = await runGit(["branch", "-D", "--", branchName], { cwd: root, env });
+    localBranchDeleted = local.exitCode === 0;
+    logInfo(TASK_NAME, `${localBranchDeleted ? "削除" : "警告: 削除失敗"}: ローカル ${branchName}`);
+    if (!force && mergedTip) {
+      remoteBranchDeleted = await deleteRemoteBranch(root, branchName, mergedTip, env);
+    }
   }
 
   return {
@@ -263,6 +302,8 @@ export async function run(options: CleanupOptions): Promise<TaskResult<CleanupDa
       ...(branchName ? { branch: branchName } : {}),
       alreadyCleaned: false,
       prMerged,
+      localBranchDeleted,
+      remoteBranchDeleted,
     },
   };
 }
