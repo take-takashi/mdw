@@ -109,3 +109,26 @@ test("resolveAgentConfig rejects invalid provider and billing and parses runtime
     ["node_modules", ".cache", "build"],
   );
 });
+
+test("EFFORT resolves subrole, role and default in order, skipping blank values", () => {
+  const env = {
+    MDW_DEFAULT_EFFORT: "persistent",
+    MDW_REVIEW_EFFORT: "ultracode",
+    MDW_REVIEW_SECURITY_EFFORT: "xhigh",
+    MDW_REVIEW_QUALITY_EFFORT: "  ",
+    MDW_IMPLEMENT_EFFORT: "",
+  };
+  assert.equal(resolveAgentConfig(env, "review", "security").effort, "xhigh");
+  assert.equal(resolveAgentConfig(env, "review", "quality").effort, "ultracode");
+  assert.equal(resolveAgentConfig(env, "implement").effort, "persistent");
+});
+
+test("EFFORT rejects flags, whitespace, control characters and punctuation", () => {
+  for (const value of ["-high", "--flag", "high extra", "high\nfoo", " high", "high\t", "a\0b", "_x", "a.b"]) {
+    assert.throws(() => resolveAgentConfig({ MDW_DEFAULT_EFFORT: value }, "docs"), /EFFORT/);
+  }
+  assert.throws(
+    () => resolveAgentConfig({ MDW_REVIEW_SECURITY_EFFORT: "--flag" }, "review", "security"),
+    /MDW_REVIEW_SECURITY_EFFORT/,
+  );
+});

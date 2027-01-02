@@ -143,6 +143,9 @@ export function buildAgentInvocation(
   if (config.model) {
     extraArgs.push("--model", config.model);
   }
+  if (config.effort) {
+    extraArgs.push("--effort", config.effort);
+  }
   if (config.args) {
     extraArgs.push(...tokenizeCommand(config.args));
   }

@@ -55,8 +55,16 @@ mise run mdw:cleanup --issue 42
 
 ## 設定ファイル
 
-- `.mdw/models.env`: 共有既定の役割別プロバイダ・モデル・課金方式（秘密情報は書かない）
+- `.mdw/models.env`: 共有既定の役割別プロバイダ・モデル・推論強度・課金方式（秘密情報は書かない）
 - `.mdw/models.local.env`: 個人上書き（Git 管理外）。`MDW_<PROVIDER>_CMD="fnox proxy run --sandbox -- <cli>"` や `MDW_TEST_CMD`、`MDW_MERGE_METHOD` 等の設定にも使えます
+
+### 推論強度（EFFORT）
+
+`MDW_DEFAULT_EFFORT=low` で全体の既定値を指定し、`MDW_<ROLE>_EFFORT`（例 `MDW_IMPLEMENT_EFFORT=medium`）で役割ごとに上書きできます。`MDW_<ROLE>_<SUBROLE>_EFFORT`（例 `MDW_REVIEW_SECURITY_EFFORT=high`）が最優先です。
+
+空文字・空白だけの設定は読み飛ばします。有効な設定がなければ CLI の既定値を使います。値は半角英数字で始め、以降は半角英数字、`-`、`_` が使えます。各 CLI が対応する値を指定してください。
+
+`claude`、`codex`、`agy` のいずれでも、MDW は `--model`（指定時）の後、`MDW_*_ARGS` の前に `--effort <level>` を追加します。`mdw:check` はロールに適用される値がある場合に `agent:<role>` の詳細へ `effort=<level>` を表示し、形式に反する値（`review` のサブロール設定を含む）がある場合は診断 NG（`wait`）になります。
 
 ## I/O 契約と終了コード
 

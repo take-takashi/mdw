@@ -151,6 +151,19 @@ function getNonEmpty(env: Record<string, string | undefined>, key: string): stri
   return trimmed.length > 0 ? trimmed : undefined;
 }
 
+function getEffort(env: Record<string, string | undefined>, key: string): string | undefined {
+  const value = env[key];
+  if (!value?.trim()) {
+    return undefined;
+  }
+  if (!/^[A-Za-z0-9][A-Za-z0-9_-]*$/.test(value)) {
+    throw new Error(
+      `不正な ${key} 値です。英数字で始まり、英数字・ハイフン・アンダースコアのみ使用できます。`,
+    );
+  }
+  return value;
+}
+
 export function isValidRole(value: string): value is AgentRole {
   return (VALID_ROLES as readonly string[]).includes(value);
 }
@@ -161,19 +174,28 @@ function lookupRoleField(
   subRole: AgentSubRole | undefined,
   field: string,
 ): string | undefined {
+  const read = field === "EFFORT" ? getEffort : getNonEmpty;
   const roleKey = role.toUpperCase();
   if (subRole) {
     const subKey = subRole.toUpperCase();
-    const subVal = getNonEmpty(env, `MDW_${roleKey}_${subKey}_${field}`);
+    const subVal = read(env, `MDW_${roleKey}_${subKey}_${field}`);
     if (subVal !== undefined) {
       return subVal;
     }
   }
-  const roleVal = getNonEmpty(env, `MDW_${roleKey}_${field}`);
+  const roleVal = read(env, `MDW_${roleKey}_${field}`);
   if (roleVal !== undefined) {
     return roleVal;
   }
-  return getNonEmpty(env, `MDW_DEFAULT_${field}`);
+  return read(env, `MDW_DEFAULT_${field}`);
+}
+
+export function resolveEffort(
+  env: Record<string, string | undefined>,
+  role: AgentRole,
+  subRole?: AgentSubRole,
+): string | undefined {
+  return lookupRoleField(env, role, subRole, "EFFORT");
 }
 
 export function resolveAgentConfig(
@@ -198,7 +220,7 @@ export function resolveAgentConfig(
   const billing = rawBilling as BillingMode;
 
   const model = lookupRoleField(env, role, subRole, "MODEL");
-  const effort = lookupRoleField(env, role, subRole, "EFFORT");
+  const effort = resolveEffort(env, role, subRole);
 
   const roleKey = role.toUpperCase();
   const providerKey = provider.toUpperCase();

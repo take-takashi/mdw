@@ -33,6 +33,9 @@ test("mdw:init supports --dry-run, non-destructive skip, --force, and never alte
     assert.equal(first.data?.created.length, 3);
 
     const modelsEnvPath = path.join(repo.repoDir, ".mdw", "models.env");
+    const template = await readFile(modelsEnvPath, "utf8");
+    assert.match(template, /^# MDW_DEFAULT_EFFORT=/m);
+    assert.match(template, /^# MDW_IMPLEMENT_EFFORT=/m);
     await writeFile(modelsEnvPath, "MDW_DEFAULT_PROVIDER=codex\n", "utf8");
 
     const second = await runInit({ cwd: repo.repoDir, env: process.env });
@@ -65,8 +68,33 @@ test("mdw:check reports done when ready and wait when CLI or API key is missing"
       MDW_DEFAULT_BILLING: "subscription",
       MDW_CLAUDE_CMD: "ok-agent",
     });
-    const okRes = await runCheck({ cwd: repo.repoDir, role: "implement", env: okEnv });
-    assert.equal(okRes.status, "done");
+    const detail = "provider=claude, billing=subscription, cmd=ok-agent";
+    for (const effort of ["", "medium", "-high", "--flag", "high extra", "high\nfoo"]) {
+      const result = await runCheck({
+        cwd: repo.repoDir,
+        role: "implement",
+        env: { ...okEnv, MDW_DEFAULT_EFFORT: "", MDW_IMPLEMENT_EFFORT: effort },
+      });
+      const agent = result.data?.checks.find((c) => c.name === "agent:implement");
+      if (effort === "" || effort === "medium") {
+        assert.equal(result.status, "done");
+        assert.equal(agent?.detail, effort ? `${detail}, effort=medium` : detail);
+      } else {
+        assert.equal(result.status, "wait");
+        assert.equal(agent?.ok, false);
+        assert.match(agent.detail, /MDW_IMPLEMENT_EFFORT/);
+      }
+    }
+
+    const review = await runCheck({
+      cwd: repo.repoDir,
+      role: "review",
+      env: { ...okEnv, MDW_REVIEW_SECURITY_EFFORT: "--flag" },
+    });
+    assert.equal(review.status, "wait");
+    const reviewAgent = review.data?.checks.find((c) => c.name === "agent:review");
+    assert.equal(reviewAgent?.ok, false);
+    assert.match(reviewAgent.detail, /MDW_REVIEW_SECURITY_EFFORT/);
 
     const badEnv = buildEnvWithBins(repo.binDir, {
       MDW_DEFAULT_PROVIDER: "claude",

@@ -292,3 +292,28 @@ test("invokeAgent sends NDJSON user message and extracts result.response for agy
   }
 });
 
+
+test("all providers place --effort after --model and before additional arguments", () => {
+  for (const provider of ["claude", "codex", "agy"]) {
+    const config = resolveAgentConfig({
+      MDW_DEFAULT_PROVIDER: provider,
+      MDW_IMPLEMENT_MODEL: "m1",
+      MDW_IMPLEMENT_EFFORT: "Next-2_level",
+      [`MDW_${provider.toUpperCase()}_ARGS`]: "--extra",
+      MDW_IMPLEMENT_ARGS: provider === "codex" ? "-" : "--role",
+    }, "implement");
+    const { args } = buildAgentInvocation(config, {});
+    assert.deepEqual(args.slice(-6), [
+      "--model", "m1", "--effort", "Next-2_level", "--extra", provider === "codex" ? "-" : "--role",
+    ]);
+  }
+});
+
+test("effort works without a model and is omitted when blank or unset", () => {
+  for (const effort of [undefined, "", "   ", "medium"]) {
+    const config = resolveAgentConfig({ MDW_DEFAULT_EFFORT: effort }, "implement");
+    assert.equal(config.effort, effort?.trim() || undefined);
+    assert.deepEqual(buildAgentInvocation(config, {}).args,
+      effort === "medium" ? ["-p", "--effort", "medium"] : ["-p"]);
+  }
+});
